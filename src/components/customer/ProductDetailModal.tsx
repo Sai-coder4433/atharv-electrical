@@ -12,9 +12,13 @@ import {
   ShoppingBag,
   Zap,
   MapPin,
+  ChevronLeft,
+  ChevronRight,
+  Plus,
 } from 'lucide-react';
 import { Product } from '../../types';
 import { useApp } from '../../context/AppContext';
+import { getRecommendedProducts, getFrequentlyBoughtTogether } from '../../utils/recommendations';
 
 interface ProductDetailModalProps {
   product: Product;
@@ -98,6 +102,31 @@ export const ProductDetailModal: React.FC<ProductDetailModalProps> = ({
 
   const [activeImageIndex, setActiveImageIndex] = useState(0);
 
+  // Touch Swipe Gesture State for Mobile Product Gallery
+  const [touchStartX, setTouchStartX] = useState<number | null>(null);
+  const [touchEndX, setTouchEndX] = useState<number | null>(null);
+
+  const handleTouchStart = (e: React.TouchEvent) => {
+    setTouchEndX(null);
+    setTouchStartX(e.targetTouches[0].clientX);
+  };
+
+  const handleTouchMove = (e: React.TouchEvent) => {
+    setTouchEndX(e.targetTouches[0].clientX);
+  };
+
+  const handleTouchEnd = () => {
+    if (touchStartX === null || touchEndX === null) return;
+    const distance = touchStartX - touchEndX;
+    const isLeftSwipe = distance > 45;
+    const isRightSwipe = distance < -45;
+    if (isLeftSwipe && galleryImages.length > 1) {
+      setActiveImageIndex((prev) => (prev + 1) % galleryImages.length);
+    } else if (isRightSwipe && galleryImages.length > 1) {
+      setActiveImageIndex((prev) => (prev - 1 + galleryImages.length) % galleryImages.length);
+    }
+  };
+
   // Switch color handler
   const handleSelectColor = (vr: any) => {
     setActiveVariantId(vr.id);
@@ -144,9 +173,15 @@ export const ProductDetailModal: React.FC<ProductDetailModalProps> = ({
   };
 
   const productReviews = reviews.filter((r) => r.productId === product.id);
-  const relatedProducts = products
-    .filter((p) => p.categoryId === product.categoryId && p.id !== product.id)
-    .slice(0, 3);
+
+  // Intelligent Recommendation Engine (Weighted Category, Subcategory, Brand & Price proximity)
+  const relatedProducts = React.useMemo(() => {
+    return getRecommendedProducts(product, products, 6);
+  }, [product, products]);
+
+  const frequentlyBoughtTogether = React.useMemo(() => {
+    return getFrequentlyBoughtTogether(product, products, 2);
+  }, [product, products]);
 
   return (
     <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4 overflow-hidden">
@@ -174,14 +209,19 @@ export const ProductDetailModal: React.FC<ProductDetailModalProps> = ({
         {/* Modal Body: Answers customer questions in exact order */}
         <div className="flex-1 overflow-y-auto p-4 sm:p-8 pb-32 sm:pb-8">
           <div className="grid grid-cols-1 md:grid-cols-2 gap-8">
-            {/* 1. PRODUCT IMAGES */}
-            <div>
-              <div className="relative aspect-square bg-[#F8F8F7] rounded-2xl overflow-hidden border border-[#EAEAEA] flex items-center justify-center p-4">
+            {/* 1. PRODUCT IMAGES (Mobile Touch Swipe + Indicator) */}
+            <div className="group">
+              <div
+                onTouchStart={handleTouchStart}
+                onTouchMove={handleTouchMove}
+                onTouchEnd={handleTouchEnd}
+                className="relative aspect-square bg-[#F8F8F7] rounded-2xl overflow-hidden border border-[#EAEAEA] flex items-center justify-center p-4 select-none"
+              >
                 <img
                   key={galleryImages[activeImageIndex] || galleryImages[0]}
                   src={galleryImages[activeImageIndex] || galleryImages[0]}
                   alt={product.name}
-                  className="w-full h-full object-contain mix-blend-multiply animate-in fade-in-50 duration-200"
+                  className="w-full h-full object-contain mix-blend-multiply transition-all duration-200 pointer-events-none"
                   onError={(e) => {
                     const target = e.target as HTMLImageElement;
                     if (target.dataset.triedFallback) return;
@@ -195,6 +235,34 @@ export const ProductDetailModal: React.FC<ProductDetailModalProps> = ({
                     }
                   }}
                 />
+
+                {/* Position Indicator Badge (Amazon/Flipkart style e.g. 1 / 5) */}
+                <div className="absolute bottom-3 right-3 bg-black/60 backdrop-blur-xs text-white text-[11px] font-semibold px-2 py-0.5 rounded-full pointer-events-none">
+                  {activeImageIndex + 1} / {galleryImages.length}
+                </div>
+
+                {/* Prev / Next navigation buttons on desktop/tablet */}
+                {galleryImages.length > 1 && (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => setActiveImageIndex((prev) => (prev - 1 + galleryImages.length) % galleryImages.length)}
+                      className="absolute left-2 top-1/2 -translate-y-1/2 w-8 h-8 rounded-full bg-white/80 hover:bg-white text-gray-800 flex items-center justify-center shadow-md transition-opacity opacity-0 group-hover:opacity-100"
+                      aria-label="Previous image"
+                    >
+                      <ChevronLeft className="w-4 h-4" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setActiveImageIndex((prev) => (prev + 1) % galleryImages.length)}
+                      className="absolute right-2 top-1/2 -translate-y-1/2 w-8 h-8 rounded-full bg-white/80 hover:bg-white text-gray-800 flex items-center justify-center shadow-md transition-opacity opacity-0 group-hover:opacity-100"
+                      aria-label="Next image"
+                    >
+                      <ChevronRight className="w-4 h-4" />
+                    </button>
+                  </>
+                )}
+
                 {product.discountPercentage > 0 && (
                   <div
                     className="absolute top-3 left-3 text-white text-xs font-extrabold px-2.5 py-1 rounded shadow-xs"
@@ -207,14 +275,14 @@ export const ProductDetailModal: React.FC<ProductDetailModalProps> = ({
                 )}
               </div>
 
-              {/* Thumbnails */}
+              {/* Thumbnails & Touch Dots */}
               {galleryImages.length > 1 && (
                 <div className="flex items-center gap-2 mt-3 overflow-x-auto no-scrollbar py-1">
                   {galleryImages.map((img, idx) => (
                     <button
                       key={idx}
                       onClick={() => setActiveImageIndex(idx)}
-                      className={`w-16 h-16 rounded-xl border-2 p-1 bg-[#F8F8F7] overflow-hidden transition-all shrink-0 ${
+                      className={`w-14 h-14 sm:w-16 sm:h-16 rounded-xl border-2 p-1 bg-[#F8F8F7] overflow-hidden transition-all shrink-0 ${
                         activeImageIndex === idx
                           ? 'border-[#FF6A00] shadow-xs scale-105'
                           : 'border-[#EAEAEA] opacity-70 hover:opacity-100'
@@ -561,30 +629,125 @@ export const ProductDetailModal: React.FC<ProductDetailModalProps> = ({
               )}
             </div>
 
-            {/* 18. Related Products */}
+            {/* Frequently Bought Together Bundle */}
+            {frequentlyBoughtTogether.length > 0 && (
+              <div className="border-t border-[#EAEAEA] pt-6">
+                <h3 className="font-heading text-base font-bold text-[#171717] mb-2 flex items-center gap-2">
+                  <span>Frequently Bought Together</span>
+                  <span className="text-[10px] bg-green-100 text-green-700 font-extrabold px-2 py-0.5 rounded-full uppercase">
+                    Bundle & Save
+                  </span>
+                </h3>
+                <div className="bg-[#F8F8F7] p-4 rounded-2xl border border-[#EAEAEA]">
+                  <div className="flex flex-wrap items-center gap-2 sm:gap-4 mb-3">
+                    <div className="flex items-center gap-2 bg-white p-2 rounded-xl border border-[#EAEAEA]">
+                      <img
+                        src={galleryImages[0]}
+                        alt={product.name}
+                        className="w-12 h-12 object-contain rounded"
+                      />
+                      <div className="text-xs">
+                        <p className="font-bold text-gray-800 line-clamp-1 max-w-[120px]">{product.name}</p>
+                        <p className="text-[#FF6A00] font-extrabold">₹{currentUnitPrice}</p>
+                      </div>
+                    </div>
+                    {frequentlyBoughtTogether.map((item) => (
+                      <React.Fragment key={item.id}>
+                        <Plus className="w-4 h-4 text-gray-400 shrink-0" />
+                        <div
+                          onClick={() => setSelectedProductId(item.id)}
+                          className="flex items-center gap-2 bg-white p-2 rounded-xl border border-[#EAEAEA] cursor-pointer hover:border-[#FF6A00]"
+                        >
+                          <img
+                            src={item.mainImage || (item.images && item.images[0]) || '/assets/images/hero_fan_bldc_1790620359971.jpg'}
+                            alt={item.name}
+                            className="w-12 h-12 object-contain rounded"
+                          />
+                          <div className="text-xs">
+                            <p className="font-bold text-gray-800 line-clamp-1 max-w-[120px]">{item.name}</p>
+                            <p className="text-[#FF6A00] font-extrabold">₹{item.sellingPrice}</p>
+                          </div>
+                        </div>
+                      </React.Fragment>
+                    ))}
+                  </div>
+
+                  <div className="flex items-center justify-between pt-3 border-t border-[#EAEAEA]">
+                    <div>
+                      <span className="text-xs text-gray-500">Total Bundle Price: </span>
+                      <span className="text-base font-extrabold text-[#171717]">
+                        ₹{(
+                          currentUnitPrice +
+                          frequentlyBoughtTogether.reduce((acc, it) => acc + (it.sellingPrice || 0), 0)
+                        ).toLocaleString('en-IN')}
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const payload = { ...selectedVariants };
+                        if (activeColorVariant) {
+                          payload['Color'] = activeColorVariant.colorName || activeColorVariant.value || 'Color';
+                        }
+                        addToCart(product, payload, quantity, false);
+                        frequentlyBoughtTogether.forEach((it) => {
+                          addToCart(it, {}, 1, false);
+                        });
+                        showToast('Bundle added to cart successfully!', 'success');
+                      }}
+                      className="px-4 py-2 bg-atharvay-gradient text-white text-xs font-bold rounded-xl shadow-xs hover:shadow transition-all"
+                    >
+                      Add Bundle to Cart
+                    </button>
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {/* 18. Related & Similar Products */}
             {relatedProducts.length > 0 && (
               <div className="border-t border-[#EAEAEA] pt-6">
-                <h3 className="font-heading text-base font-bold text-[#171717] mb-3">
-                  Related Electrical Products
-                </h3>
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div className="flex items-center justify-between mb-3">
+                  <h3 className="font-heading text-base font-bold text-[#171717]">
+                    Recommended & Similar Products
+                  </h3>
+                  <span className="text-xs text-gray-500">AI Powered Matching</span>
+                </div>
+                <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
                   {relatedProducts.map((rel) => (
                     <div
                       key={rel.id}
-                      onClick={() => setSelectedProductId(rel.id)}
-                      className="p-3 rounded-xl border border-[#EAEAEA] hover:border-[#FF6A00] cursor-pointer bg-[#F8F8F7] flex items-center gap-3"
+                      onClick={() => {
+                        setSelectedProductId(rel.id);
+                        setActiveImageIndex(0);
+                      }}
+                      className="p-3 rounded-2xl border border-[#EAEAEA] hover:border-[#FF6A00] cursor-pointer bg-[#F8F8F7] hover:bg-white hover:shadow-sm transition-all flex flex-col justify-between group/card"
                     >
-                      <img
-                        src={rel.mainImage || (rel.images && rel.images[0]) || '/assets/images/hero_fan_bldc_1790620359971.jpg'}
-                        alt={rel.name}
-                        className="w-12 h-12 object-contain bg-white rounded-lg p-1 border border-[#EAEAEA]"
-                        onError={(e) => {
-                          (e.target as HTMLImageElement).src = '/assets/images/hero_fan_bldc_1790620359971.jpg';
-                        }}
-                      />
-                      <div className="min-w-0">
-                        <p className="text-xs font-bold text-[#171717] truncate">{rel.name}</p>
-                        <p className="text-[11px] font-semibold text-[#FF6A00]">₹{rel.sellingPrice}</p>
+                      <div className="relative aspect-square w-full bg-white rounded-xl p-2 mb-2 flex items-center justify-center border border-gray-100 overflow-hidden">
+                        <img
+                          src={rel.mainImage || (rel.images && rel.images[0]) || '/assets/images/hero_fan_bldc_1790620359971.jpg'}
+                          alt={rel.name}
+                          className="w-full h-full object-contain group-hover/card:scale-105 transition-transform"
+                          onError={(e) => {
+                            (e.target as HTMLImageElement).src = '/assets/images/hero_fan_bldc_1790620359971.jpg';
+                          }}
+                        />
+                        {rel.discountPercentage > 0 && (
+                          <span className="absolute top-1.5 left-1.5 bg-red-500 text-white text-[9px] font-bold px-1.5 py-0.5 rounded">
+                            {rel.discountPercentage}% OFF
+                          </span>
+                        )}
+                      </div>
+                      <div>
+                        <span className="text-[10px] font-bold text-gray-400 uppercase tracking-wider">{rel.brand}</span>
+                        <p className="text-xs font-bold text-[#171717] line-clamp-2 leading-tight mb-1">{rel.name}</p>
+                        <div className="flex items-center justify-between">
+                          <p className="text-xs font-extrabold text-[#FF6A00]">₹{rel.sellingPrice.toLocaleString('en-IN')}</p>
+                          <div className="flex items-center gap-0.5 text-[10px] font-bold text-emerald-700 bg-emerald-50 px-1 py-0.5 rounded">
+                            <span>{rel.rating || 4.5}</span>
+                            <Star className="w-2.5 h-2.5 fill-current" />
+                          </div>
+                        </div>
                       </div>
                     </div>
                   ))}

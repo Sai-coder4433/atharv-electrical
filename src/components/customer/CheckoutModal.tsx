@@ -27,8 +27,9 @@ import {
   FileText,
 } from 'lucide-react';
 import { InvoiceModal } from './InvoiceModal';
-import { DeliveryAddress, Order, ShiprocketCourierRate } from '../../types';
+import { DeliveryAddress, Order, ShiprocketCourierRate, ShippingQuote } from '../../types';
 import { useApp } from '../../context/AppContext';
+import { calculatePackageDetails, selectCourier } from '../../utils/shipping';
 import {
   fetchCustomerAddresses,
   saveCustomerAddress,
@@ -157,20 +158,40 @@ export const CheckoutModal: React.FC = () => {
         setPincodeLoading(false);
       }
 
-      // Check Shiprocket Serviceability
+      // Check Shiprocket Serviceability with calculated multi-item package dimensions
       setIsCheckingCourier(true);
       try {
+        const pkg = calculatePackageDetails(cart);
         const sRes = await checkShiprocketServiceability({
           deliveryPincode: clean,
-          weight: Math.max(1, cart.length * 0.8),
+          weight: pkg.billableWeight,
+          length: pkg.length,
+          breadth: pkg.breadth,
+          height: pkg.height,
         });
         if (sRes.success && sRes.availableCouriers && sRes.availableCouriers.length > 0) {
           setCourierOptions(sRes.availableCouriers);
-          setSelectedCourierId(sRes.availableCouriers[0].courier_company_id);
-          const topCourier = sRes.availableCouriers[0];
-          setShippingNotice(
-            `Serviceable via ${topCourier.courier_name} · Estimated delivery in ${topCourier.etd || '2-3 business days'}`
+          const quote = selectCourier(
+            sRes.availableCouriers,
+            storeSettings?.courierSelectionPolicy || 'balanced',
+            storeSettings?.freeShippingThreshold || 999,
+            cartTotal,
+            storeSettings?.shiprocketPickup?.pincode || '410501',
+            clean,
+            undefined,
+            pkg
           );
+          if (quote) {
+            setSelectedCourierId(quote.courierCompanyId);
+            setShippingNotice(
+              `Serviceable via ${quote.courierName} · Estimated delivery in ${quote.etd || '2-3 business days'} (${pkg.billableWeight} kg package)`
+            );
+          } else {
+            setSelectedCourierId(sRes.availableCouriers[0].courier_company_id);
+            setShippingNotice(
+              `Serviceable via ${sRes.availableCouriers[0].courier_name} · Estimated delivery in ${sRes.availableCouriers[0].etd || '2-3 business days'}`
+            );
+          }
         } else {
           setShippingNotice('Verified standard delivery via Atharv Chakan depot (2-4 business days)');
         }

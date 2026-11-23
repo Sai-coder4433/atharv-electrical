@@ -79,6 +79,15 @@ export const AdminProducts: React.FC = () => {
     // 6. Specifications
     specifications: { key: string; value: string }[];
     warranty: string;
+    // Shipping & Packaging dimensions
+    weight: number;
+    length: number;
+    breadth: number;
+    height: number;
+    packagingWeight: number;
+    isFragile: boolean;
+    specialHandlingNotes: string;
+    shippingEligibility: string;
     // 7. Variants
     enableVariants: boolean;
     variants: ProductVariant[];
@@ -110,6 +119,14 @@ export const AdminProducts: React.FC = () => {
       { key: 'Power Consumption', value: '28W at Highest Speed' },
     ],
     warranty: '2 Years Comprehensive On-Site Warranty',
+    weight: 0.5,
+    length: 15,
+    breadth: 15,
+    height: 10,
+    packagingWeight: 0.05,
+    isFragile: false,
+    specialHandlingNotes: '',
+    shippingEligibility: 'Standard',
     enableVariants: false,
     variants: [],
     slug: '',
@@ -154,6 +171,14 @@ export const AdminProducts: React.FC = () => {
         { key: 'Certification', value: 'ISI & BEE Star Rated' },
       ],
       warranty: '2 Years Manufacturer Warranty',
+      weight: 0.5,
+      length: 15,
+      breadth: 15,
+      height: 10,
+      packagingWeight: 0.05,
+      isFragile: false,
+      specialHandlingNotes: '',
+      shippingEligibility: 'Standard',
       enableVariants: false,
       variants: [],
       slug: '',
@@ -190,6 +215,14 @@ export const AdminProducts: React.FC = () => {
       description: prod.description || '',
       specifications: specsArray,
       warranty: prod.warranty || '2 Years',
+      weight: prod.weight !== undefined ? prod.weight : 0.5,
+      length: prod.length !== undefined ? prod.length : 15,
+      breadth: prod.breadth !== undefined ? prod.breadth : 15,
+      height: prod.height !== undefined ? prod.height : 10,
+      packagingWeight: prod.packagingWeight !== undefined ? prod.packagingWeight : 0.05,
+      isFragile: Boolean(prod.isFragile),
+      specialHandlingNotes: prod.specialHandlingNotes || '',
+      shippingEligibility: prod.shippingEligibility || 'Standard',
       enableVariants: Boolean(prod.variants && prod.variants.length > 0),
       variants: (prod.variants || []).map((v) => ({
         ...v,
@@ -460,6 +493,15 @@ export const AdminProducts: React.FC = () => {
       images: finalImages,
       specifications: specRecord,
       warranty: form.warranty,
+      // Shipping & Packaging dimensions
+      weight: Number(form.weight) || 0.5,
+      length: Number(form.length) || 15,
+      breadth: Number(form.breadth) || 15,
+      height: Number(form.height) || 10,
+      packagingWeight: Number(form.packagingWeight) || 0.05,
+      isFragile: Boolean(form.isFragile),
+      specialHandlingNotes: form.specialHandlingNotes || '',
+      shippingEligibility: form.shippingEligibility || 'Standard',
       variants: form.enableVariants ? form.variants : [],
       seoTitle: form.seoTitle || form.name,
       seoDescription: form.seoDescription || form.shortDescription,
@@ -1353,6 +1395,112 @@ export const AdminProducts: React.FC = () => {
                       onChange={(e) => setForm((prev) => ({ ...prev, warranty: e.target.value }))}
                       className="w-full px-3 py-2 rounded-xl border border-gray-200"
                     />
+                  </div>
+
+                  {/* Packaging & Logistics Specifications */}
+                  <div className="pt-4 border-t border-gray-100 space-y-3 bg-orange-50/40 p-3.5 rounded-2xl border border-orange-100">
+                    <h5 className="font-bold text-xs text-gray-900 flex items-center gap-1.5 text-[#FF6A00]">
+                      <Truck className="w-3.5 h-3.5" />
+                      <span>Shiprocket Logistics & Packaging Dimensions</span>
+                    </h5>
+
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+                      <div>
+                        <label className="block font-bold text-gray-700 mb-1">Dead Weight (kg) *</label>
+                        <input
+                          type="number"
+                          step="0.05"
+                          min="0.05"
+                          value={form.weight}
+                          onChange={(e) => setForm((prev) => ({ ...prev, weight: parseFloat(e.target.value) || 0 }))}
+                          className="w-full px-3 py-2 rounded-xl border border-gray-200 bg-white"
+                          placeholder="e.g. 0.5"
+                        />
+                      </div>
+                      <div>
+                        <label className="block font-bold text-gray-700 mb-1">Length (cm) *</label>
+                        <input
+                          type="number"
+                          min="1"
+                          value={form.length}
+                          onChange={(e) => setForm((prev) => ({ ...prev, length: parseFloat(e.target.value) || 0 }))}
+                          className="w-full px-3 py-2 rounded-xl border border-gray-200 bg-white"
+                          placeholder="e.g. 15"
+                        />
+                      </div>
+                      <div>
+                        <label className="block font-bold text-gray-700 mb-1">Breadth (cm) *</label>
+                        <input
+                          type="number"
+                          min="1"
+                          value={form.breadth}
+                          onChange={(e) => setForm((prev) => ({ ...prev, breadth: parseFloat(e.target.value) || 0 }))}
+                          className="w-full px-3 py-2 rounded-xl border border-gray-200 bg-white"
+                          placeholder="e.g. 15"
+                        />
+                      </div>
+                      <div>
+                        <label className="block font-bold text-gray-700 mb-1">Height (cm) *</label>
+                        <input
+                          type="number"
+                          min="1"
+                          value={form.height}
+                          onChange={(e) => setForm((prev) => ({ ...prev, height: parseFloat(e.target.value) || 0 }))}
+                          className="w-full px-3 py-2 rounded-xl border border-gray-200 bg-white"
+                          placeholder="e.g. 10"
+                        />
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 pt-1">
+                      <div>
+                        <label className="block font-bold text-gray-700 mb-1">Packaging Tare (kg)</label>
+                        <input
+                          type="number"
+                          step="0.01"
+                          min="0"
+                          value={form.packagingWeight}
+                          onChange={(e) => setForm((prev) => ({ ...prev, packagingWeight: parseFloat(e.target.value) || 0 }))}
+                          className="w-full px-3 py-2 rounded-xl border border-gray-200 bg-white"
+                          placeholder="e.g. 0.05"
+                        />
+                      </div>
+                      <div>
+                        <label className="block font-bold text-gray-700 mb-1">Shipping Eligibility</label>
+                        <select
+                          value={form.shippingEligibility}
+                          onChange={(e) => setForm((prev) => ({ ...prev, shippingEligibility: e.target.value }))}
+                          className="w-full px-3 py-2 rounded-xl border border-gray-200 bg-white"
+                        >
+                          <option value="Standard">Standard Courier</option>
+                          <option value="Heavy / Bulky">Heavy / Bulky Cargo</option>
+                          <option value="Fragile">Fragile Handling Required</option>
+                          <option value="Express Available">Express Available</option>
+                        </select>
+                      </div>
+                      <div className="flex items-center gap-2 pt-6">
+                        <label className="flex items-center gap-2 cursor-pointer font-bold text-gray-700">
+                          <input
+                            type="checkbox"
+                            checked={form.isFragile}
+                            onChange={(e) => setForm((prev) => ({ ...prev, isFragile: e.target.checked }))}
+                            className="w-4 h-4 rounded text-[#FF6A00] focus:ring-[#FF6A00]"
+                          />
+                          <span>Fragile Item (Glass/Ceramic/Delicate)</span>
+                        </label>
+                      </div>
+                    </div>
+
+                    <div>
+                      <label className="block font-bold text-gray-700 mb-1">Special Handling Notes</label>
+                      <input
+                        type="text"
+                        value={form.specialHandlingNotes}
+                        onChange={(e) => setForm((prev) => ({ ...prev, specialHandlingNotes: e.target.value }))}
+                        className="w-full px-3 py-2 rounded-xl border border-gray-200 bg-white"
+                        placeholder="e.g. Handle with care, this side up, do not stack over 3 units"
+                      />
+                    </div>
                   </div>
                 </div>
               )}

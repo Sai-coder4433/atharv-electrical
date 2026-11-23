@@ -19,15 +19,18 @@ import {
   ShieldCheck,
   Send,
   Ban,
+  Sliders,
+  Settings,
 } from 'lucide-react';
 import { useApp } from '../../context/AppContext';
-import { ShipmentRecord, ShipmentStatus, Order, ShiprocketCourierRate } from '../../types';
+import { ShipmentRecord, ShipmentStatus, Order, ShiprocketCourierRate, CourierSelectionPolicy } from '../../types';
 
 export const AdminShipping: React.FC = () => {
   const {
     orders,
     shipments,
     storeSettings,
+    updateStoreSettings,
     createShipmentForOrder,
     generateAwbForShipment,
     schedulePickupForShipment,
@@ -47,8 +50,22 @@ export const AdminShipping: React.FC = () => {
   const [isRateModalOpen, setIsRateModalOpen] = useState(false);
   const [isBookModalOpen, setIsBookModalOpen] = useState(false);
   const [isPickupModalOpen, setIsPickupModalOpen] = useState(false);
+  const [isSettingsModalOpen, setIsSettingsModalOpen] = useState(false);
   const [selectedOrderForBooking, setSelectedOrderForBooking] = useState<Order | null>(null);
   const [selectedShipmentForPickup, setSelectedShipmentForPickup] = useState<ShipmentRecord | null>(null);
+
+  // Settings State
+  const [settingsForm, setSettingsForm] = useState({
+    courierSelectionPolicy: storeSettings.courierSelectionPolicy || 'balanced',
+    freeShippingThreshold: storeSettings.freeShippingThreshold !== undefined ? storeSettings.freeShippingThreshold : 999,
+    autoGenerateShipment: storeSettings.autoGenerateShipment !== false,
+    pickupNickname: storeSettings.shiprocketPickup?.nickname || 'Atharv Electrical Depot',
+    pickupPincode: storeSettings.shiprocketPickup?.pincode || '410501',
+    pickupAddressLine1: storeSettings.shiprocketPickup?.addressLine1 || 'Manik Chowk, Chakan',
+    pickupCity: storeSettings.shiprocketPickup?.city || 'Chakan',
+    pickupState: storeSettings.shiprocketPickup?.state || 'Maharashtra',
+    pickupPhone: storeSettings.shiprocketPickup?.phone || '7720036820',
+  });
 
   // Rate calculator state
   const [rateCalcPincode, setRateCalcPincode] = useState('410501');
@@ -291,7 +308,15 @@ export const AdminShipping: React.FC = () => {
             className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-bold text-gray-700 bg-white border border-gray-200 shadow-xs hover:bg-gray-50"
           >
             <DollarSign className="w-3.5 h-3.5 text-[#FF6A00]" />
-            <span>Check Shipping Rates</span>
+            <span>Check Rates</span>
+          </button>
+
+          <button
+            onClick={() => setIsSettingsModalOpen(true)}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-bold text-white bg-gray-900 shadow-xs hover:bg-black"
+          >
+            <Settings className="w-3.5 h-3.5 text-[#FF6A00]" />
+            <span>Logistics Settings</span>
           </button>
         </div>
       </div>
@@ -1059,6 +1084,206 @@ export const AdminShipping: React.FC = () => {
                 className="px-5 py-2 rounded-xl bg-gray-900 text-white font-bold text-xs"
               >
                 Close
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* MODAL 5: LOGISTICS & COURIER SETTINGS */}
+      {isSettingsModalOpen && (
+        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-white rounded-3xl max-w-lg w-full p-6 shadow-2xl border border-gray-200 space-y-4 text-xs max-h-[90vh] overflow-y-auto">
+            <div className="flex items-center justify-between pb-3 border-b border-gray-100">
+              <h3 className="font-bold text-base text-gray-900 flex items-center gap-2">
+                <Settings className="w-4 h-4 text-[#FF6A00]" />
+                <span>Logistics & Courier Policies</span>
+              </h3>
+              <button
+                onClick={() => setIsSettingsModalOpen(false)}
+                className="p-1 text-gray-400 hover:text-gray-700"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="space-y-4">
+              <div>
+                <label className="block font-bold text-gray-700 mb-1">Courier Selection Policy</label>
+                <select
+                  value={settingsForm.courierSelectionPolicy}
+                  onChange={(e) =>
+                    setSettingsForm((prev) => ({
+                      ...prev,
+                      courierSelectionPolicy: e.target.value as CourierSelectionPolicy,
+                    }))
+                  }
+                  className="w-full px-3 py-2 rounded-xl border border-gray-200 font-semibold"
+                >
+                  <option value="balanced">Balanced (Lowest Cost + Fastest ETD + High Rating) [Recommended]</option>
+                  <option value="lowest_cost">Lowest Cost First (Economical)</option>
+                  <option value="best_etd">Best ETD First (Fastest Delivery)</option>
+                  <option value="manual">Manual Assignment Only</option>
+                </select>
+                <span className="text-[11px] text-gray-400 mt-1 block">
+                  Determines how automated and suggested couriers are selected when customer orders are placed.
+                </span>
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block font-bold text-gray-700 mb-1">Free Delivery Threshold (₹)</label>
+                  <input
+                    type="number"
+                    min="0"
+                    value={settingsForm.freeShippingThreshold}
+                    onChange={(e) =>
+                      setSettingsForm((prev) => ({
+                        ...prev,
+                        freeShippingThreshold: parseFloat(e.target.value) || 0,
+                      }))
+                    }
+                    className="w-full px-3 py-2 rounded-xl border border-gray-200"
+                  />
+                  <span className="text-[10px] text-gray-400 mt-0.5 block">Orders above this get free shipping</span>
+                </div>
+
+                <div className="flex flex-col justify-center pt-2">
+                  <label className="flex items-center gap-2 cursor-pointer font-bold text-gray-800">
+                    <input
+                      type="checkbox"
+                      checked={settingsForm.autoGenerateShipment}
+                      onChange={(e) =>
+                        setSettingsForm((prev) => ({
+                          ...prev,
+                          autoGenerateShipment: e.target.checked,
+                        }))
+                      }
+                      className="w-4 h-4 rounded text-[#FF6A00] focus:ring-[#FF6A00]"
+                    />
+                    <span>Auto-Book Shipment on Verified Payment</span>
+                  </label>
+                </div>
+              </div>
+
+              <div className="pt-3 border-t border-gray-100 space-y-3">
+                <h4 className="font-bold text-gray-800 flex items-center gap-1.5 text-[#FF6A00]">
+                  <MapPin className="w-3.5 h-3.5" />
+                  <span>Shiprocket Pickup Depot (Showroom Fulfillment)</span>
+                </h4>
+
+                <div className="grid grid-cols-2 gap-3">
+                  <div>
+                    <label className="block font-bold text-gray-700 mb-1">Depot Nickname</label>
+                    <input
+                      type="text"
+                      value={settingsForm.pickupNickname}
+                      onChange={(e) =>
+                        setSettingsForm((prev) => ({ ...prev, pickupNickname: e.target.value }))
+                      }
+                      className="w-full px-3 py-2 rounded-xl border border-gray-200"
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-bold text-gray-700 mb-1">Pickup PIN Code</label>
+                    <input
+                      type="text"
+                      maxLength={6}
+                      value={settingsForm.pickupPincode}
+                      onChange={(e) =>
+                        setSettingsForm((prev) => ({ ...prev, pickupPincode: e.target.value.replace(/\D/g, '') }))
+                      }
+                      className="w-full px-3 py-2 rounded-xl border border-gray-200"
+                    />
+                  </div>
+                </div>
+
+                <div>
+                  <label className="block font-bold text-gray-700 mb-1">Depot Street Address</label>
+                  <input
+                    type="text"
+                    value={settingsForm.pickupAddressLine1}
+                    onChange={(e) =>
+                      setSettingsForm((prev) => ({ ...prev, pickupAddressLine1: e.target.value }))
+                    }
+                    className="w-full px-3 py-2 rounded-xl border border-gray-200"
+                  />
+                </div>
+
+                <div className="grid grid-cols-3 gap-2">
+                  <div>
+                    <label className="block font-bold text-gray-700 mb-1">City</label>
+                    <input
+                      type="text"
+                      value={settingsForm.pickupCity}
+                      onChange={(e) =>
+                        setSettingsForm((prev) => ({ ...prev, pickupCity: e.target.value }))
+                      }
+                      className="w-full px-3 py-2 rounded-xl border border-gray-200"
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-bold text-gray-700 mb-1">State</label>
+                    <input
+                      type="text"
+                      value={settingsForm.pickupState}
+                      onChange={(e) =>
+                        setSettingsForm((prev) => ({ ...prev, pickupState: e.target.value }))
+                      }
+                      className="w-full px-3 py-2 rounded-xl border border-gray-200"
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-bold text-gray-700 mb-1">Depot Phone</label>
+                    <input
+                      type="text"
+                      value={settingsForm.pickupPhone}
+                      onChange={(e) =>
+                        setSettingsForm((prev) => ({ ...prev, pickupPhone: e.target.value }))
+                      }
+                      className="w-full px-3 py-2 rounded-xl border border-gray-200"
+                    />
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <div className="pt-3 border-t border-gray-100 flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setIsSettingsModalOpen(false)}
+                className="px-4 py-2 rounded-xl border border-gray-200 font-bold text-gray-600 hover:bg-gray-100"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={async () => {
+                  try {
+                    await updateStoreSettings({
+                      courierSelectionPolicy: settingsForm.courierSelectionPolicy as any,
+                      freeShippingThreshold: Number(settingsForm.freeShippingThreshold),
+                      autoGenerateShipment: Boolean(settingsForm.autoGenerateShipment),
+                      shiprocketPickup: {
+                        nickname: settingsForm.pickupNickname,
+                        pincode: settingsForm.pickupPincode,
+                        addressLine1: settingsForm.pickupAddressLine1,
+                        city: settingsForm.pickupCity,
+                        state: settingsForm.pickupState,
+                        phone: settingsForm.pickupPhone,
+                        contactPerson: storeSettings.shiprocketPickup?.contactPerson || 'Atharv Dispatch',
+                        email: storeSettings.shiprocketPickup?.email || 'contact@atharvelectrical.com',
+                      },
+                    });
+                    showToast('Logistics and shipping policies saved successfully!', 'success');
+                    setIsSettingsModalOpen(false);
+                  } catch (err: any) {
+                    showToast(err.message || 'Failed to save shipping settings', 'error');
+                  }
+                }}
+                className="px-5 py-2 rounded-xl bg-atharvay-gradient text-white font-bold shadow-xs hover:shadow"
+              >
+                Save Settings
               </button>
             </div>
           </div>

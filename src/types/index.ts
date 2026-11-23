@@ -97,6 +97,15 @@ export interface Product {
   tags?: string[];
   seoTitle?: string;
   seoDescription?: string;
+  // Shipping & Packaging dimensions
+  weight?: number; // dead weight in kg (e.g. 0.5)
+  length?: number; // length in cm
+  breadth?: number; // breadth in cm
+  height?: number; // height in cm
+  packagingWeight?: number; // extra packaging tare weight in kg
+  isFragile?: boolean;
+  specialHandlingNotes?: string;
+  shippingEligibility?: 'Standard' | 'Heavy / Bulky' | 'Fragile' | 'Express Available' | string;
   createdAt: string;
   updatedAt?: any;
 }
@@ -173,6 +182,11 @@ export interface CheckoutRequest {
   paymentSessionId?: string;
   cashfreePaymentId?: string;
   confirmedOrderId?: string;
+  shippingQuote?: ShippingQuote;
+  shippingStatus?: string;
+  courierPartner?: string;
+  awbCode?: string;
+  shipmentId?: string;
   createdAt: string;
   updatedAt?: any;
 }
@@ -258,6 +272,29 @@ export interface ShipmentRecord {
   }>;
   createdAt: string;
   updatedAt?: string;
+}
+
+export type CourierSelectionPolicy = 'lowest_cost' | 'best_etd' | 'balanced' | 'manual';
+
+export interface ShippingQuote {
+  courierCompanyId: number;
+  courierName: string;
+  rate: number;
+  customerCharge: number;
+  etd: string;
+  estimatedDeliveryDays?: number;
+  rating?: number;
+  selectionPolicy: CourierSelectionPolicy;
+  isFreeShipping: boolean;
+  packageWeight: number; // in kg
+  packageDimensions: {
+    length: number;
+    breadth: number;
+    height: number;
+  };
+  pickupPincode: string;
+  deliveryPincode: string;
+  quotedAt: string;
 }
 
 export interface ShiprocketCourierRate {
@@ -480,6 +517,15 @@ export interface StoreSettings {
   };
   shiprocketPickup?: ShiprocketPickupAddress;
   shiprocketConfig?: ShiprocketConfig;
+  courierSelectionPolicy?: CourierSelectionPolicy;
+  freeShippingThreshold?: number;
+  defaultPackageWeight?: number;
+  defaultPackageDimensions?: {
+    length: number;
+    breadth: number;
+    height: number;
+  };
+  autoGenerateShipment?: boolean;
 }
 
 export interface AuthUser {

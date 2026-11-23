@@ -22,6 +22,8 @@ import {
   ShieldCheck,
   TrendingUp,
   Bell,
+  Menu,
+  X,
 } from 'lucide-react';
 import { Logo } from '../common/Logo';
 import { useApp } from '../../context/AppContext';
@@ -75,6 +77,7 @@ export const AdminLayout: React.FC = () => {
 
   const navigate = useNavigate();
   const location = useLocation();
+  const [isMobileDrawerOpen, setIsMobileDrawerOpen] = useState(false);
 
   // Extract current subroute from router path (e.g., "/admin/products" -> "products")
   const pathParts = location.pathname.split('/').filter(Boolean);
@@ -275,13 +278,20 @@ export const AdminLayout: React.FC = () => {
           {/* Mobile view switcher */}
           <div className="flex items-center gap-2 md:hidden">
             <button
+              onClick={() => setIsMobileDrawerOpen(true)}
+              className="p-1.5 text-gray-700 bg-gray-100 hover:bg-gray-200 rounded-lg"
+              aria-label="Open Admin Menu"
+            >
+              <Menu className="w-4 h-4" />
+            </button>
+            <button
               onClick={() => navigate('/')}
               className="p-1.5 text-gray-700 bg-gray-100 rounded-lg text-xs font-semibold flex items-center gap-1"
             >
               <ArrowLeft className="w-3.5 h-3.5" />
               <span>Store</span>
             </button>
-            <span className="font-bold text-xs text-gray-900 capitalize">{currentSubroute}</span>
+            <span className="font-bold text-xs text-gray-900 capitalize truncate max-w-[130px]">{currentSubroute}</span>
           </div>
 
           <div className="hidden md:flex items-center text-xs text-gray-500 font-medium">
@@ -374,6 +384,102 @@ export const AdminLayout: React.FC = () => {
           {currentSubroute === 'admin-settings' && <AdminSettings />}
         </main>
       </div>
+
+      {/* 3. Mobile Slide-out Drawer */}
+      {isMobileDrawerOpen && (
+        <div className="fixed inset-0 z-50 md:hidden flex">
+          <div
+            className="fixed inset-0 bg-black/60 backdrop-blur-xs"
+            onClick={() => setIsMobileDrawerOpen(false)}
+          />
+          <aside className="relative w-72 max-w-[80vw] bg-[#171717] text-white flex flex-col justify-between shrink-0 shadow-2xl z-10 border-r border-neutral-800">
+            <div className="flex-1 flex flex-col overflow-y-auto">
+              <div className="p-4 border-b border-neutral-800 flex items-center justify-between">
+                <div>
+                  <Logo variant="dark" size="sm" />
+                  <span className="text-[10px] font-mono text-gray-400 mt-1 block tracking-wider uppercase">
+                    Operations Panel
+                  </span>
+                </div>
+                <button
+                  onClick={() => setIsMobileDrawerOpen(false)}
+                  className="p-1.5 text-gray-400 hover:text-white"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
+
+              <nav className="p-3 space-y-4 flex-1">
+                {navSections.map((section) => (
+                  <div key={section.title} className="space-y-1">
+                    <div className="px-3 text-[10px] font-bold uppercase tracking-wider text-neutral-400 mb-1">
+                      {section.title}
+                    </div>
+                    {section.items.map((item) => {
+                      const Icon = item.icon;
+                      const isActive =
+                        currentSubroute === item.id ||
+                        (item.id === 'crm' && currentSubroute === 'customers') ||
+                        (item.id === 'financials' && currentSubroute === 'payments') ||
+                        (item.id === 'settings' && currentSubroute === 'store-settings');
+                      return (
+                        <button
+                          key={item.id}
+                          onClick={() => {
+                            handleNavClick(item.id);
+                            setIsMobileDrawerOpen(false);
+                          }}
+                          className={`w-full flex items-center justify-between px-3 py-2 rounded-xl text-xs font-semibold transition-colors ${
+                            isActive
+                              ? 'bg-atharvay-gradient text-white shadow-xs'
+                              : 'text-gray-300 hover:bg-neutral-800 hover:text-white'
+                          }`}
+                        >
+                          <div className="flex items-center gap-2.5">
+                            <Icon className="w-4 h-4 shrink-0" />
+                            <span>{item.label}</span>
+                          </div>
+                          {item.badge !== undefined && (
+                            <span
+                              className={`text-[10px] font-bold px-1.5 py-0.2 rounded-full ${
+                                item.badgeColor || 'bg-white/20 text-white'
+                              }`}
+                            >
+                              {item.badge}
+                            </span>
+                          )}
+                        </button>
+                      );
+                    })}
+                  </div>
+                ))}
+              </nav>
+            </div>
+
+            <div className="p-4 border-t border-neutral-800 bg-neutral-900/60 shrink-0 space-y-2">
+              <button
+                onClick={() => {
+                  setIsMobileDrawerOpen(false);
+                  navigate('/');
+                }}
+                className="w-full py-2 px-3 rounded-xl text-xs font-bold text-white bg-neutral-800 hover:bg-neutral-700 transition-colors flex items-center justify-center gap-2"
+              >
+                <ArrowLeft className="w-3.5 h-3.5" />
+                <span>Go to Customer Store</span>
+              </button>
+              {authUser && (
+                <button
+                  onClick={handleSignOut}
+                  className="w-full py-1.5 px-3 rounded-xl text-[11px] font-semibold text-gray-400 hover:text-red-400 transition-colors flex items-center justify-center gap-1.5"
+                >
+                  <LogOut className="w-3 h-3" />
+                  <span>Sign Out Admin</span>
+                </button>
+              )}
+            </div>
+          </aside>
+        </div>
+      )}
     </div>
   );
 };

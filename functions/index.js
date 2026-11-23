@@ -263,6 +263,11 @@ exports.createCashfreeOrder = functions.https.onRequest((req, res) => {
             mainImage: prodData.mainImage || '',
             brand: prodData.brand || 'ATHARV',
             categoryId: prodData.categoryId || 'general',
+            weight: Number(prodData.weight) || 0.5,
+            length: Number(prodData.length) || 15,
+            breadth: Number(prodData.breadth) || 15,
+            height: Number(prodData.height) || 10,
+            packagingWeight: Number(prodData.packagingWeight) || 0.05,
           },
           selectedVariants: item.selectedVariants || {},
           quantity: qty,
@@ -299,9 +304,141 @@ exports.createCashfreeOrder = functions.https.onRequest((req, res) => {
         }
       }
 
-      // Calculate Shipping Charge (Free above ₹999)
-      const deliveryCharge = subtotal >= 999 ? 0 : 99;
+      // Multi-item packaging dimensions & dead weight calculation
+      let totalDeadWeight = 0;
+      let maxLength = 15;
+      let maxBreadth = 15;
+      let totalRawHeight = 0;
+
+      for (const item of verifiedItems) {
+        const prod = item.product || {};
+        const q = Number(item.quantity || 1);
+        const uWeight = Number(prod.weight) > 0 ? Number(prod.weight) : 0.5;
+        const uPkgWeight = Number(prod.packagingWeight) >= 0 ? Number(prod.packagingWeight) : 0.05;
+        totalDeadWeight += (uWeight + uPkgWeight) * q;
+        maxLength = Math.max(maxLength, Number(prod.length) || 15);
+        maxBreadth = Math.max(maxBreadth, Number(prod.breadth) || 15);
+        totalRawHeight += (Number(prod.height) || 10) * q;
+      }
+
+      const finalPackageHeight = Math.max(10, Math.ceil(totalRawHeight * 0.75));
+      const volumetricWeight = Number(((maxLength * maxBreadth * finalPackageHeight) / 5000).toFixed(2));
+      const packageWeight = Number(Math.max(0.5, totalDeadWeight, volumetricWeight).toFixed(2));
+      const packageDimensions = {
+        length: maxLength,
+        breadth: maxBreadth,
+        height: finalPackageHeight,
+      };
+
+      // Store Shipping Settings & Shiprocket Courier Selection
+      let freeShippingThreshold = 999;
+      let courierSelectionPolicy = 'balanced';
+      let pickupPincode = '410501';
+
+      try {
+        const storeSettingsDoc = await db.collection('settings').doc('store').get();
+        if (storeSettingsDoc.exists) {
+          const sData = storeSettingsDoc.data();
+          if (typeof sData.freeShippingThreshold === 'number') {
+            freeShippingThreshold = sData.freeShippingThreshold;
+          }
+          if (sData.courierSelectionPolicy) {
+            courierSelectionPolicy = sData.courierSelectionPolicy;
+          }
+          if (sData.shiprocketPickup?.pincode) {
+            pickupPincode = sData.shiprocketPickup.pincode;
+          }
+        }
+      } catch (err) {
+        console.warn('Could not read store settings for shipping in order init:', err.message);
+      }
+
+      const deliveryPincode = (deliveryAddress.pincode || '410501').toString().trim();
+      const isFreeShipping = subtotal >= freeShippingThreshold;
+
+      const isMaharashtra = deliveryPincode.startsWith('4');
+      const isMetro = ['1100', '4000', '5600', '6000', '7000', '5000'].some((prefix) =>
+        deliveryPincode.startsWith(prefix)
+      );
+      const fallbackRate = isMaharashtra ? 50 : isMetro ? 80 : 110;
+      const additionalWeightCharge = Math.max(0, Math.ceil(packageWeight - 1)) * 35;
+
+      let chosenCourier = {
+        courier_company_id: 1,
+        courier_name: 'Delhivery Surface Express',
+        rate: fallbackRate + additionalWeightCharge,
+        etd: isMaharashtra ? '1-2 Days' : '3-5 Days',
+        rating: 4.8,
+      };
+
+      if (!isFreeShipping) {
+        try {
+          let token;
+          try {
+            token = await getShiprocketToken();
+          } catch (e) {}
+
+          if (token && /^\d{6}$/.test(deliveryPincode)) {
+            const params = new URLSearchParams({
+              pickup_postcode: pickupPincode,
+              delivery_postcode: deliveryPincode,
+              weight: packageWeight.toString(),
+              cod: '0',
+              length: packageDimensions.length.toString(),
+              breadth: packageDimensions.breadth.toString(),
+              height: packageDimensions.height.toString(),
+            });
+
+            const srResp = await fetch(`${SHIPROCKET_API_BASE}/courier/serviceability?${params.toString()}`, {
+              method: 'GET',
+              headers: {
+                'Content-Type': 'application/json',
+                Authorization: `Bearer ${token}`,
+              },
+            });
+
+            if (srResp.ok) {
+              const srData = await srResp.json();
+              const couriers = srData.data?.available_courier_companies || [];
+              if (couriers.length > 0) {
+                if (courierSelectionPolicy === 'lowest_cost') {
+                  couriers.sort((a, b) => Number(a.rate) - Number(b.rate));
+                } else if (courierSelectionPolicy === 'best_etd') {
+                  couriers.sort((a, b) => (Number(a.estimated_delivery_days) || 3) - (Number(b.estimated_delivery_days) || 3));
+                }
+                const top = couriers[0];
+                chosenCourier = {
+                  courier_company_id: top.courier_company_id,
+                  courier_name: top.courier_name,
+                  rate: Number(top.rate) || chosenCourier.rate,
+                  etd: top.etd || chosenCourier.etd,
+                  rating: Number(top.rating) || 4.5,
+                };
+              }
+            }
+          }
+        } catch (srErr) {
+          console.warn('Live Shiprocket serviceability note in order creation:', srErr.message);
+        }
+      }
+
+      const deliveryCharge = isFreeShipping ? 0 : Math.round(chosenCourier.rate);
       const totalAmount = Math.max(1, Math.round(subtotal - discount + deliveryCharge));
+
+      const shippingQuote = {
+        courierCompanyId: chosenCourier.courier_company_id,
+        courierName: chosenCourier.courier_name,
+        rate: Math.round(chosenCourier.rate),
+        customerCharge: deliveryCharge,
+        etd: chosenCourier.etd,
+        selectionPolicy: courierSelectionPolicy,
+        isFreeShipping,
+        packageWeight,
+        packageDimensions,
+        pickupPincode,
+        deliveryPincode,
+        quotedAt: new Date().toISOString(),
+      };
 
       // Generate unique Order ID
       const orderId = `AE_${Date.now()}_${Math.random().toString(36).substring(2, 6).toUpperCase()}`;
@@ -373,6 +510,8 @@ exports.createCashfreeOrder = functions.https.onRequest((req, res) => {
         paymentMethod: 'Cashfree',
         paymentStatus: 'Pending',
         status: 'PAYMENT_PENDING',
+        shippingStatus: 'SHIPMENT_PENDING',
+        shippingQuote,
         cashfreeOrderId: cfOrderId,
         paymentSessionId,
         createdAt: new Date().toISOString(),
@@ -407,6 +546,7 @@ exports.createCashfreeOrder = functions.https.onRequest((req, res) => {
         subtotal,
         discount,
         deliveryCharge,
+        shippingQuote,
         isSandbox: env === 'sandbox',
         hasLiveCredentials: Boolean(clientId && clientSecret && clientId !== 'YOUR_CASHFREE_CLIENT_ID'),
       });
@@ -532,6 +672,9 @@ exports.verifyCashfreePayment = functions.https.onRequest((req, res) => {
             paymentMethod,
             paymentStatus: 'Paid',
             status: 'Confirmed',
+            shippingStatus: 'SHIPMENT_PENDING',
+            shippingQuote: reqData.shippingQuote || null,
+            courierPartner: reqData.shippingQuote?.courierName || 'Shiprocket Logistics',
             cashfreeOrderId: reqData.cashfreeOrderId,
             cashfreePaymentId: cfPaymentId,
             createdAt: new Date().toISOString(),
@@ -562,6 +705,18 @@ exports.verifyCashfreePayment = functions.https.onRequest((req, res) => {
             updatedAt: admin.firestore.FieldValue.serverTimestamp(),
           }, { merge: true });
         });
+
+        // Trigger automated Shiprocket shipment booking if enabled in settings
+        try {
+          const settingsSnap = await db.collection('settings').doc('store').get();
+          const autoShip = settingsSnap.exists ? settingsSnap.data().autoGenerateShipment !== false : true;
+          if (autoShip) {
+            await createShiprocketShipmentHelper(orderId, confirmedOrderData);
+          }
+        } catch (shipErr) {
+          console.warn(`Shipment auto-creation deferred for order ${orderId}:`, shipErr.message);
+          // Paid order is safely preserved with shippingStatus: 'SHIPMENT_PENDING'
+        }
 
         const updatedSnap = await orderRef.get();
         return res.status(200).json({
@@ -1108,6 +1263,183 @@ exports.shiprocketCheckServiceability = functions.https.onRequest((req, res) => 
 });
 
 /**
+ * Shared helper to create Shiprocket adhoc order and record in Firestore shipments collection.
+ * Used by automated payment confirmation as well as manual Admin dispatch.
+ */
+async function createShiprocketShipmentHelper(orderId, order, options = {}) {
+  // Idempotency Check: Prevent duplicate non-cancelled bookings
+  const existingShipmentsSnap = await db
+    .collection('shipments')
+    .where('internalOrderId', '==', orderId)
+    .where('shipmentStatus', '!=', 'Cancelled')
+    .limit(1)
+    .get();
+
+  if (!existingShipmentsSnap.empty) {
+    const existing = existingShipmentsSnap.docs[0];
+    return { id: existing.id, ...existing.data(), isDuplicate: true };
+  }
+
+  const pkgWeight = Number(options.packageWeight || order.shippingQuote?.packageWeight || 1);
+  const pkgDimensions = options.packageDimensions || order.shippingQuote?.packageDimensions || { length: 20, breadth: 20, height: 10 };
+  const courierId = options.courierId || order.shippingQuote?.courierCompanyId || '';
+  const shippingCharge = Number(options.shippingCharge ?? order.shippingQuote?.customerCharge ?? order.deliveryCharge ?? 0);
+
+  // Resolve Verified Pickup Address
+  let pickupLocationName = 'Atharv Electrical Depot';
+  let pickupPincode = '410501';
+
+  try {
+    const settingsSnap = await db.collection('settings').doc('store').get();
+    if (settingsSnap.exists) {
+      const s = settingsSnap.data();
+      if (s.shiprocketPickup?.nickname) pickupLocationName = s.shiprocketPickup.nickname;
+      if (s.shiprocketPickup?.pincode) pickupPincode = s.shiprocketPickup.pincode;
+    }
+  } catch (err) {
+    console.warn('Could not read pickup settings, using default Chakan depot:', err.message);
+  }
+
+  // Prepare Order Items
+  const orderItems = (order.items || []).map((it) => ({
+    name: it.product?.name || 'Electrical Item',
+    sku: it.product?.sku || `SKU-${Date.now()}`,
+    units: Number(it.quantity || 1),
+    selling_price: Number(it.unitPrice || 1),
+    discount: 0,
+    tax: Number(it.product?.gst || 18),
+    hsn: 8536,
+  }));
+
+  const isCod = order.paymentMethod === 'Cash on Delivery';
+  const orderDate = new Date(order.createdAt || Date.now())
+    .toISOString()
+    .replace('T', ' ')
+    .substring(0, 16);
+
+  const customerNames = (order.deliveryAddress?.fullName || order.customerName || 'Customer').trim().split(' ');
+  const firstName = customerNames[0] || 'Customer';
+  const lastName = customerNames.slice(1).join(' ') || '.';
+
+  const fullStreet = [
+    order.deliveryAddress?.houseBuilding,
+    order.deliveryAddress?.street,
+    order.deliveryAddress?.area
+  ].filter(Boolean).join(', ') || 'Manik Chowk';
+
+  let token;
+  let isSandbox = false;
+  try {
+    token = await getShiprocketToken();
+  } catch (authErr) {
+    if (authErr.code === 'CREDENTIALS_MISSING') {
+      isSandbox = true;
+    } else {
+      throw authErr;
+    }
+  }
+
+  let shiprocketOrderId = `SR_ORD_${Date.now()}`;
+  let shiprocketShipmentId = `SR_SHP_${Date.now()}`;
+
+  if (!isSandbox) {
+    const payload = {
+      order_id: order.orderNumber || orderId,
+      order_date: orderDate,
+      pickup_location: pickupLocationName,
+      channel_id: '',
+      comment: 'Atharv Electrical Order Fulfillment',
+      billing_customer_name: firstName,
+      billing_last_name: lastName,
+      billing_address: fullStreet,
+      billing_address_2: '',
+      billing_city: order.deliveryAddress?.city || 'Chakan',
+      billing_pincode: order.deliveryAddress?.pincode || '410501',
+      billing_state: order.deliveryAddress?.state || 'Maharashtra',
+      billing_country: 'India',
+      billing_email: order.customerEmail || 'contact@atharvelectrical.com',
+      billing_phone: order.customerPhone || '7720036820',
+      shipping_is_billing: true,
+      order_items: orderItems,
+      payment_method: isCod ? 'COD' : 'Prepaid',
+      shipping_charges: Number(shippingCharge) || Number(order.deliveryCharge) || 0,
+      giftwrap_charges: 0,
+      transaction_charges: 0,
+      total_discount: Number(order.discount || 0),
+      sub_total: Number(order.subtotal || order.totalAmount),
+      length: Number(pkgDimensions.length || 20),
+      breadth: Number(pkgDimensions.breadth || 20),
+      height: Number(pkgDimensions.height || 10),
+      weight: Number(pkgWeight || 1),
+    };
+
+    const srResp = await fetch(`${SHIPROCKET_API_BASE}/orders/create/adhoc`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify(payload),
+    });
+
+    const srData = await srResp.json();
+    if (!srResp.ok) {
+      const err = new Error(srData.message || 'Shiprocket order creation failed');
+      err.details = srData;
+      throw err;
+    }
+
+    shiprocketOrderId = srData.order_id;
+    shiprocketShipmentId = srData.shipment_id;
+  }
+
+  const shipmentDocRef = db.collection('shipments').doc();
+  const shipmentData = {
+    id: shipmentDocRef.id,
+    internalOrderId: orderId,
+    orderNumber: order.orderNumber || orderId,
+    shiprocketOrderId,
+    shiprocketShipmentId,
+    awbCode: '',
+    courierName: order.shippingQuote?.courierName || '',
+    courierId: courierId || '',
+    pickupLocation: pickupLocationName,
+    deliveryPincode: order.deliveryAddress?.pincode || '',
+    pickupPincode,
+    packageWeight: Number(pkgWeight),
+    packageDimensions: pkgDimensions,
+    shippingCharge: Number(shippingCharge),
+    labelUrl: '',
+    manifestUrl: '',
+    shipmentStatus: 'Shipment Booked',
+    pickupStatus: 'Pending',
+    trackingUrl: '',
+    history: [
+      {
+        date: new Date().toISOString(),
+        status: 'Shipment Booked',
+        activity: 'Shipment created and registered in system',
+        location: 'Atharv Electrical Depot, Chakan',
+      },
+    ],
+    createdAt: admin.firestore.FieldValue.serverTimestamp(),
+    updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+  };
+
+  await shipmentDocRef.set(shipmentData);
+
+  await db.collection('orders').doc(orderId).update({
+    shipmentId: shipmentDocRef.id,
+    shippingStatus: 'Shipment Booked',
+    status: 'Processing',
+    courierPartner: order.shippingQuote?.courierName || 'Shiprocket Logistics',
+    updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+  });
+
+  return { id: shipmentDocRef.id, ...shipmentData };
+}
+
+/**
  * =========================================================================
  * 4. SHIPROCKET CREATE SHIPMENT ORDER
  * =========================================================================
@@ -1139,186 +1471,18 @@ exports.shiprocketCreateShipment = functions.https.onRequest((req, res) => {
       }
       const order = orderSnap.data();
 
-      // 2. Idempotency Check: Prevent duplicate bookings
-      const existingShipmentsSnap = await db
-        .collection('shipments')
-        .where('internalOrderId', '==', orderId)
-        .where('shipmentStatus', '!=', 'Cancelled')
-        .limit(1)
-        .get();
-
-      if (!existingShipmentsSnap.empty) {
-        const existing = existingShipmentsSnap.docs[0];
-        return res.status(200).json({
-          success: true,
-          message: 'Shipment is already booked for this order',
-          shipment: { id: existing.id, ...existing.data() },
-          isDuplicate: true,
-        });
-      }
-
-      // 3. Resolve Verified Pickup Address
-      let pickupLocationName = 'Atharv Electrical Depot';
-      let pickupPincode = '410501';
-
-      try {
-        const settingsSnap = await db.collection('settings').doc('store').get();
-        if (settingsSnap.exists) {
-          const s = settingsSnap.data();
-          if (s.shiprocketPickup?.nickname) {
-            pickupLocationName = s.shiprocketPickup.nickname;
-          }
-          if (s.shiprocketPickup?.pincode) {
-            pickupPincode = s.shiprocketPickup.pincode;
-          }
-        }
-      } catch (err) {
-        console.warn('Could not read pickup settings, using default Chakan depot:', err);
-      }
-
-      // 4. Prepare Order Items & Payment Details
-      const orderItems = (order.items || []).map((it) => ({
-        name: it.product?.name || 'Electrical Item',
-        sku: it.product?.sku || `SKU-${Date.now()}`,
-        units: Number(it.quantity || 1),
-        selling_price: Number(it.unitPrice || 1),
-        discount: 0,
-        tax: Number(it.product?.gst || 18),
-        hsn: 8536,
-      }));
-
-      const isCod = order.paymentMethod === 'Cash on Delivery';
-      const orderDate = new Date(order.createdAt || Date.now())
-        .toISOString()
-        .replace('T', ' ')
-        .substring(0, 16);
-
-      const customerNames = (order.deliveryAddress?.fullName || order.customerName || 'Customer').trim().split(' ');
-      const firstName = customerNames[0] || 'Customer';
-      const lastName = customerNames.slice(1).join(' ') || '.';
-
-      const fullStreet = [
-        order.deliveryAddress?.houseBuilding,
-        order.deliveryAddress?.street,
-        order.deliveryAddress?.area
-      ].filter(Boolean).join(', ') || 'Manik Chowk';
-
-      let token;
-      let isSandbox = false;
-      try {
-        token = await getShiprocketToken();
-      } catch (authErr) {
-        if (authErr.code === 'CREDENTIALS_MISSING') {
-          isSandbox = true;
-        } else {
-          throw authErr;
-        }
-      }
-
-      let shiprocketOrderId = `SR_ORD_${Date.now()}`;
-      let shiprocketShipmentId = `SR_SHP_${Date.now()}`;
-
-      if (!isSandbox) {
-        const payload = {
-          order_id: order.orderNumber || orderId,
-          order_date: orderDate,
-          pickup_location: pickupLocationName,
-          channel_id: '',
-          comment: 'Atharv Electrical Order Fulfillment',
-          billing_customer_name: firstName,
-          billing_last_name: lastName,
-          billing_address: fullStreet,
-          billing_address_2: '',
-          billing_city: order.deliveryAddress?.city || 'Chakan',
-          billing_pincode: order.deliveryAddress?.pincode || '410501',
-          billing_state: order.deliveryAddress?.state || 'Maharashtra',
-          billing_country: 'India',
-          billing_email: order.customerEmail || 'contact@atharvelectrical.com',
-          billing_phone: order.customerPhone || '7720036820',
-          shipping_is_billing: true,
-          order_items: orderItems,
-          payment_method: isCod ? 'COD' : 'Prepaid',
-          shipping_charges: Number(shippingCharge) || Number(order.deliveryCharge) || 0,
-          giftwrap_charges: 0,
-          transaction_charges: 0,
-          total_discount: Number(order.discount || 0),
-          sub_total: Number(order.subtotal || order.totalAmount),
-          length: Number(packageDimensions.length || 20),
-          breadth: Number(packageDimensions.breadth || 20),
-          height: Number(packageDimensions.height || 10),
-          weight: Number(packageWeight || 1),
-        };
-
-        const srResp = await fetch(`${SHIPROCKET_API_BASE}/orders/create/adhoc`, {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            Authorization: `Bearer ${token}`,
-          },
-          body: JSON.stringify(payload),
-        });
-
-        const srData = await srResp.json();
-        if (!srResp.ok) {
-          return res.status(srResp.status).json({
-            success: false,
-            error: srData.message || 'Shiprocket order creation failed',
-            details: srData,
-          });
-        }
-
-        shiprocketOrderId = srData.order_id;
-        shiprocketShipmentId = srData.shipment_id;
-      }
-
-      // 5. Create Document in shipments collection
-      const shipmentDocRef = db.collection('shipments').doc();
-      const shipmentData = {
-        id: shipmentDocRef.id,
-        internalOrderId: orderId,
-        orderNumber: order.orderNumber || orderId,
-        shiprocketOrderId,
-        shiprocketShipmentId,
-        awbCode: '',
-        courierName: '',
-        courierId: courierId || '',
-        pickupLocation: pickupLocationName,
-        deliveryPincode: order.deliveryAddress?.pincode || '',
-        pickupPincode,
-        packageWeight: Number(packageWeight),
+      const shipment = await createShiprocketShipmentHelper(orderId, order, {
+        packageWeight,
         packageDimensions,
-        shippingCharge: Number(shippingCharge),
-        labelUrl: '',
-        manifestUrl: '',
-        shipmentStatus: 'Shipment Booked',
-        pickupStatus: 'Pending',
-        trackingUrl: '',
-        history: [
-          {
-            date: new Date().toISOString(),
-            status: 'Shipment Booked',
-            activity: 'Shipment created and registered in system',
-            location: 'Atharv Electrical Depot, Chakan',
-          },
-        ],
-        createdAt: admin.firestore.FieldValue.serverTimestamp(),
-        updatedAt: admin.firestore.FieldValue.serverTimestamp(),
-      };
-
-      await shipmentDocRef.set(shipmentData);
-
-      // 6. Update linked Order
-      await orderRef.update({
-        shipmentId: shipmentDocRef.id,
-        shippingStatus: 'Shipment Booked',
-        status: 'Processing',
-        updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+        courierId,
+        shippingCharge,
       });
 
       return res.status(200).json({
         success: true,
         message: 'Shipment created successfully',
-        shipment: { id: shipmentDocRef.id, ...shipmentData },
+        shipment,
+        isDuplicate: Boolean(shipment.isDuplicate),
       });
     } catch (error) {
       console.error('Shipment creation error:', error);
@@ -1858,6 +2022,15 @@ exports.shiprocketWebhook = functions.https.onRequest((req, res) => {
     }
 
     try {
+      // Validate x-api-key header if SHIPROCKET_WEBHOOK_SECRET is configured
+      const configuredSecret = process.env.SHIPROCKET_WEBHOOK_SECRET;
+      if (configuredSecret) {
+        const incomingKey = req.headers['x-api-key'] || req.headers['authorization'];
+        if (incomingKey !== configuredSecret && incomingKey !== `Bearer ${configuredSecret}`) {
+          return res.status(401).json({ error: 'Unauthorized: Invalid x-api-key header' });
+        }
+      }
+
       const payload = req.body;
       const awb = payload.awb || payload.awb_code;
       const shipmentId = payload.shipment_id;
@@ -1901,18 +2074,29 @@ exports.shiprocketWebhook = functions.https.onRequest((req, res) => {
         const shipDoc = snap.docs[0];
         const shipData = shipDoc.data();
 
-        const newScan = {
-          date: new Date().toISOString(),
-          status: mappedStatus,
-          activity: payload.scans?.[0]?.activity || `Status update: ${mappedStatus}`,
-          location: payload.scans?.[0]?.location || 'In Transit Hub',
+        const scanActivity = payload.scans?.[0]?.activity || `Status update: ${mappedStatus}`;
+        const scanLocation = payload.scans?.[0]?.location || 'In Transit Hub';
+
+        // Deduplication: Avoid recording redundant identical status & activity scans
+        const isDuplicateScan = (shipData.history || []).some(
+          (h) => h.status === mappedStatus && h.activity === scanActivity
+        );
+
+        const updateData = {
+          shipmentStatus: mappedStatus,
+          updatedAt: admin.firestore.FieldValue.serverTimestamp(),
         };
 
-        await shipDoc.ref.update({
-          shipmentStatus: mappedStatus,
-          history: admin.firestore.FieldValue.arrayUnion(newScan),
-          updatedAt: admin.firestore.FieldValue.serverTimestamp(),
-        });
+        if (!isDuplicateScan) {
+          updateData.history = admin.firestore.FieldValue.arrayUnion({
+            date: new Date().toISOString(),
+            status: mappedStatus,
+            activity: scanActivity,
+            location: scanLocation,
+          });
+        }
+
+        await shipDoc.ref.update(updateData);
 
         if (shipData.internalOrderId) {
           const orderUpdates = {
