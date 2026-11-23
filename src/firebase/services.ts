@@ -32,6 +32,7 @@ import {
   BrandItem,
   Product,
   Order,
+  CheckoutRequest,
   PaymentRecord,
   Coupon,
   HeroBanner,
@@ -760,6 +761,37 @@ export const fetchFirestorePayments = async (): Promise<PaymentRecord[] | null> 
     return snap.docs.map((d) => ({ id: d.id, ...d.data() } as PaymentRecord));
   } catch {
     return null;
+  }
+};
+
+export const fetchCheckoutRequests = async (): Promise<CheckoutRequest[]> => {
+  if (!db) return [];
+  try {
+    const q = query(collection(db, 'checkout_requests'), orderBy('createdAt', 'desc'));
+    const snap = await getDocs(q);
+    return snap.docs.map((d) => ({ id: d.id, ...d.data() } as CheckoutRequest));
+  } catch (err) {
+    console.warn('Error fetching checkout requests from Firestore:', err);
+    return [];
+  }
+};
+
+export const subscribeToCheckoutRequests = (callback: (requests: CheckoutRequest[]) => void) => {
+  if (!db) return () => {};
+  try {
+    const q = query(collection(db, 'checkout_requests'), orderBy('createdAt', 'desc'));
+    return onSnapshot(
+      q,
+      (snap) => {
+        const items = snap.docs.map((d) => ({ id: d.id, ...d.data() } as CheckoutRequest));
+        callback(items);
+      },
+      (err) => {
+        console.warn('Checkout requests live subscription note:', err);
+      }
+    );
+  } catch {
+    return () => {};
   }
 };
 

@@ -353,10 +353,12 @@ exports.createCashfreeOrder = functions.https.onRequest((req, res) => {
         console.warn('Cashfree credentials not configured yet. Operating in test session mode.');
       }
 
-      // Persist Pending Order record in Firestore
-      const orderRecord = {
+      // Persist temporary Checkout Request record in Firestore
+      // CRITICAL ARCHITECTURE: Do NOT write to `orders` collection before verified payment!
+      const checkoutRequestRecord = {
         id: orderId,
-        orderNumber: orderId,
+        orderId: orderId,
+        checkoutRequestId: orderId,
         userId: customerDetails?.customerId || null,
         customerName: deliveryAddress.fullName,
         customerPhone: deliveryAddress.mobile,
@@ -370,19 +372,20 @@ exports.createCashfreeOrder = functions.https.onRequest((req, res) => {
         deliveryAddress,
         paymentMethod: 'Cashfree',
         paymentStatus: 'Pending',
-        status: 'Pending',
+        status: 'PAYMENT_PENDING',
         cashfreeOrderId: cfOrderId,
         paymentSessionId,
         createdAt: new Date().toISOString(),
         updatedAt: admin.firestore.FieldValue.serverTimestamp(),
       };
 
-      await db.collection('orders').doc(orderId).set(orderRecord);
+      await db.collection('checkout_requests').doc(orderId).set(checkoutRequestRecord);
 
-      // Persist Payment document
+      // Persist Payment initialization document
       await db.collection('payments').doc(orderId).set({
         id: orderId,
         orderId,
+        checkoutRequestId: orderId,
         cashfreeOrderId: cfOrderId,
         paymentSessionId,
         amount: totalAmount,
@@ -427,27 +430,36 @@ exports.verifyCashfreePayment = functions.https.onRequest((req, res) => {
       }
 
       const orderRef = db.collection('orders').doc(orderId);
-      const orderDoc = await orderRef.get();
-      if (!orderDoc.exists) {
-        return res.status(404).json({ error: `Order "${orderId}" not found` });
+      const reqRef = db.collection('checkout_requests').doc(orderId);
+
+      // 1. Idempotency Check: if confirmed order already exists in `orders`, return it immediately
+      const existingOrderSnap = await orderRef.get();
+      if (existingOrderSnap.exists) {
+        const existingData = existingOrderSnap.data();
+        if (existingData.paymentStatus === 'Paid') {
+          return res.status(200).json({
+            success: true,
+            paymentStatus: 'Paid',
+            status: 'Confirmed',
+            order: existingData,
+          });
+        }
       }
 
-      const orderData = orderDoc.data();
-
-      if (orderData.paymentStatus === 'Paid') {
-        return res.status(200).json({
-          success: true,
-          paymentStatus: 'Paid',
-          status: orderData.status,
-          order: orderData,
-        });
+      // 2. Fetch checkout_requests document
+      const reqDoc = await reqRef.get();
+      if (!reqDoc.exists) {
+        return res.status(404).json({ error: `Checkout request "${orderId}" not found` });
       }
+
+      const reqData = reqDoc.data();
 
       const { clientId, clientSecret, baseUrl } = await getCashfreeConfig();
 
       let isPaid = false;
       let cfPaymentId = null;
       let paymentMethod = 'Cashfree';
+      let failureReason = null;
 
       if (clientId && clientSecret && clientId !== 'YOUR_CASHFREE_CLIENT_ID') {
         const cfRes = await fetch(`${baseUrl}/orders/${orderId}/payments`, {
@@ -466,6 +478,11 @@ exports.verifyCashfreePayment = functions.https.onRequest((req, res) => {
             isPaid = true;
             cfPaymentId = successfulPayment.cf_payment_id;
             paymentMethod = successfulPayment.payment_group || 'Cashfree';
+          } else {
+            const failedPayment = paymentsList.find((p) => p.payment_status === 'FAILED' || p.payment_status === 'USER_DROPPED' || p.payment_status === 'CANCELLED');
+            if (failedPayment) {
+              failureReason = failedPayment.payment_message || `Payment ${failedPayment.payment_status}`;
+            }
           }
         }
       } else {
@@ -474,14 +491,16 @@ exports.verifyCashfreePayment = functions.https.onRequest((req, res) => {
       }
 
       if (isPaid) {
+        let confirmedOrderData = null;
         await db.runTransaction(async (transaction) => {
           const currentOrder = await transaction.get(orderRef);
-          if (currentOrder.data()?.paymentStatus === 'Paid') {
+          if (currentOrder.exists && currentOrder.data()?.paymentStatus === 'Paid') {
+            confirmedOrderData = currentOrder.data();
             return;
           }
 
-          // Decrement inventory stock safely for each item
-          for (const item of orderData.items || []) {
+          // Safely decrement inventory stock for each purchased item
+          for (const item of reqData.items || []) {
             const prodRef = db.collection('products').doc(item.productId);
             const prodSnap = await transaction.get(prodRef);
             if (prodSnap.exists) {
@@ -496,14 +515,42 @@ exports.verifyCashfreePayment = functions.https.onRequest((req, res) => {
             }
           }
 
-          transaction.update(orderRef, {
+          confirmedOrderData = {
+            id: orderId,
+            orderNumber: orderId,
+            userId: reqData.userId || null,
+            customerName: reqData.customerName,
+            customerPhone: reqData.customerPhone,
+            customerEmail: reqData.customerEmail,
+            items: reqData.items,
+            subtotal: reqData.subtotal,
+            discount: reqData.discount,
+            deliveryCharge: reqData.deliveryCharge,
+            totalAmount: reqData.totalAmount,
+            couponCode: reqData.couponCode || null,
+            deliveryAddress: reqData.deliveryAddress,
+            paymentMethod,
             paymentStatus: 'Paid',
             status: 'Confirmed',
+            cashfreeOrderId: reqData.cashfreeOrderId,
             cashfreePaymentId: cfPaymentId,
-            paymentMethod,
+            createdAt: new Date().toISOString(),
+            updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+          };
+
+          // CREATE CONFIRMED ORDER ONLY HERE AFTER VERIFIED PAYMENT
+          transaction.set(orderRef, confirmedOrderData);
+
+          // Update checkout request status to PAYMENT_SUCCESS
+          transaction.update(reqRef, {
+            status: 'PAYMENT_SUCCESS',
+            paymentStatus: 'Paid',
+            cashfreePaymentId: cfPaymentId,
+            confirmedOrderId: orderId,
             updatedAt: admin.firestore.FieldValue.serverTimestamp(),
           });
 
+          // Update payment record to Paid
           const payRef = db.collection('payments').doc(orderId);
           transaction.set(payRef, {
             id: orderId,
@@ -511,6 +558,7 @@ exports.verifyCashfreePayment = functions.https.onRequest((req, res) => {
             cfPaymentId,
             status: 'Paid',
             method: paymentMethod,
+            amount: reqData.totalAmount,
             updatedAt: admin.firestore.FieldValue.serverTimestamp(),
           }, { merge: true });
         });
@@ -521,17 +569,22 @@ exports.verifyCashfreePayment = functions.https.onRequest((req, res) => {
           paymentStatus: 'Paid',
           status: 'Confirmed',
           cfPaymentId,
-          order: updatedSnap.data(),
+          order: updatedSnap.exists ? updatedSnap.data() : confirmedOrderData,
         });
       } else {
-        await orderRef.update({
-          paymentStatus: 'Failed',
+        // Payment NOT verified / failed / cancelled:
+        // CRITICAL: DO NOT CREATE ORDER IN `orders` COLLECTION!
+        const nextStatus = failureReason ? 'PAYMENT_FAILED' : 'PAYMENT_PENDING';
+        await reqRef.update({
+          status: nextStatus,
+          paymentStatus: failureReason ? 'Failed' : 'Pending',
           updatedAt: admin.firestore.FieldValue.serverTimestamp(),
         });
         return res.status(200).json({
           success: false,
-          paymentStatus: 'Failed',
-          message: 'Payment was not confirmed by Cashfree',
+          paymentStatus: failureReason ? 'Failed' : 'Pending',
+          status: nextStatus,
+          message: failureReason || 'Payment was not confirmed by Cashfree',
         });
       }
     } catch (err) {
@@ -569,32 +622,88 @@ exports.cashfreeWebhook = functions.https.onRequest((req, res) => {
 
       if (orderId && paymentStatus === 'SUCCESS') {
         const orderRef = db.collection('orders').doc(orderId);
+        const reqRef = db.collection('checkout_requests').doc(orderId);
+
         await db.runTransaction(async (transaction) => {
           const ord = await transaction.get(orderRef);
-          if (ord.exists && ord.data().paymentStatus !== 'Paid') {
-            const orderData = ord.data();
-            for (const item of orderData.items || []) {
-              const prodRef = db.collection('products').doc(item.productId);
-              const prodSnap = await transaction.get(prodRef);
-              if (prodSnap.exists) {
-                const currentStock = Number(prodSnap.data().stock || 0);
-                const newStock = Math.max(0, currentStock - (Number(item.quantity) || 1));
-                transaction.update(prodRef, {
-                  stock: newStock,
-                  status: newStock === 0 ? 'out_of_stock' : 'active',
-                  isActive: newStock > 0,
-                  updatedAt: admin.firestore.FieldValue.serverTimestamp(),
-                });
-              }
-            }
-            transaction.update(orderRef, {
-              paymentStatus: 'Paid',
-              status: 'Confirmed',
-              cashfreePaymentId: cfPaymentId,
-              updatedAt: admin.firestore.FieldValue.serverTimestamp(),
-            });
+          if (ord.exists && ord.data().paymentStatus === 'Paid') {
+            return;
           }
+
+          const reqDoc = await transaction.get(reqRef);
+          if (!reqDoc.exists) {
+            console.warn(`Webhook: checkout request ${orderId} not found`);
+            return;
+          }
+
+          const reqData = reqDoc.data();
+
+          for (const item of reqData.items || []) {
+            const prodRef = db.collection('products').doc(item.productId);
+            const prodSnap = await transaction.get(prodRef);
+            if (prodSnap.exists) {
+              const currentStock = Number(prodSnap.data().stock || 0);
+              const newStock = Math.max(0, currentStock - (Number(item.quantity) || 1));
+              transaction.update(prodRef, {
+                stock: newStock,
+                status: newStock === 0 ? 'out_of_stock' : 'active',
+                isActive: newStock > 0,
+                updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+              });
+            }
+          }
+
+          const confirmedOrder = {
+            id: orderId,
+            orderNumber: orderId,
+            userId: reqData.userId || null,
+            customerName: reqData.customerName,
+            customerPhone: reqData.customerPhone,
+            customerEmail: reqData.customerEmail,
+            items: reqData.items,
+            subtotal: reqData.subtotal,
+            discount: reqData.discount,
+            deliveryCharge: reqData.deliveryCharge,
+            totalAmount: reqData.totalAmount,
+            couponCode: reqData.couponCode || null,
+            deliveryAddress: reqData.deliveryAddress,
+            paymentMethod: event.data?.payment?.payment_group || 'Cashfree',
+            paymentStatus: 'Paid',
+            status: 'Confirmed',
+            cashfreeOrderId: reqData.cashfreeOrderId,
+            cashfreePaymentId: cfPaymentId,
+            createdAt: new Date().toISOString(),
+            updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+          };
+
+          transaction.set(orderRef, confirmedOrder);
+
+          transaction.update(reqRef, {
+            status: 'PAYMENT_SUCCESS',
+            paymentStatus: 'Paid',
+            cashfreePaymentId: cfPaymentId,
+            confirmedOrderId: orderId,
+            updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+          });
+
+          const payRef = db.collection('payments').doc(orderId);
+          transaction.set(payRef, {
+            id: orderId,
+            orderId,
+            cfPaymentId,
+            status: 'Paid',
+            method: event.data?.payment?.payment_group || 'Cashfree',
+            amount: reqData.totalAmount,
+            updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+          }, { merge: true });
         });
+      } else if (orderId && (paymentStatus === 'FAILED' || paymentStatus === 'USER_DROPPED' || paymentStatus === 'CANCELLED')) {
+        const reqRef = db.collection('checkout_requests').doc(orderId);
+        await reqRef.set({
+          status: paymentStatus === 'CANCELLED' || paymentStatus === 'USER_DROPPED' ? 'PAYMENT_CANCELLED' : 'PAYMENT_FAILED',
+          paymentStatus: 'Failed',
+          updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+        }, { merge: true });
       }
 
       return res.status(200).json({ status: 'OK' });
@@ -619,21 +728,40 @@ exports.cashfreeOrderStatus = functions.https.onRequest((req, res) => {
 
       const orderRef = db.collection('orders').doc(orderId);
       const orderDoc = await orderRef.get();
-      if (!orderDoc.exists) {
-        return res.status(404).json({ error: `Order "${orderId}" not found in database.` });
+      if (orderDoc.exists) {
+        const orderData = orderDoc.data();
+        return res.status(200).json({
+          success: true,
+          orderId,
+          status: orderData.status,
+          paymentStatus: orderData.paymentStatus,
+          totalAmount: orderData.totalAmount,
+          paymentMethod: orderData.paymentMethod,
+          cashfreePaymentId: orderData.cashfreePaymentId || null,
+          order: orderData,
+          isConfirmedOrder: true,
+        });
       }
 
-      const orderData = orderDoc.data();
-      return res.status(200).json({
-        success: true,
-        orderId,
-        status: orderData.status,
-        paymentStatus: orderData.paymentStatus,
-        totalAmount: orderData.totalAmount,
-        paymentMethod: orderData.paymentMethod,
-        cashfreePaymentId: orderData.cashfreePaymentId || null,
-        order: orderData,
-      });
+      // Check checkout_requests
+      const reqRef = db.collection('checkout_requests').doc(orderId);
+      const reqDoc = await reqRef.get();
+      if (reqDoc.exists) {
+        const reqData = reqDoc.data();
+        return res.status(200).json({
+          success: true,
+          orderId,
+          status: reqData.status,
+          paymentStatus: reqData.paymentStatus,
+          totalAmount: reqData.totalAmount,
+          paymentMethod: reqData.paymentMethod,
+          checkoutRequest: reqData,
+          order: null, // No confirmed order in orders collection!
+          isConfirmedOrder: false,
+        });
+      }
+
+      return res.status(404).json({ error: `Order or checkout request "${orderId}" not found in database.` });
     } catch (err) {
       console.error('Error checking Cashfree order status:', err);
       return res.status(500).json({ error: err.message || 'Failed to retrieve order status' });

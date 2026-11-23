@@ -313,13 +313,26 @@ export const BottomMobileNavigation: React.FC = () => {
     setSelectedCategory,
   } = useApp();
 
+  // Automatic Smooth Scroll to Top on tab tap (whether already on that view or navigating)
+  const handleNavClick = (
+    targetView: 'home' | 'shop' | 'orders' | 'account',
+    extraAction?: () => void
+  ) => {
+    if (extraAction) {
+      extraAction();
+    }
+    if (customerView === targetView) {
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    } else {
+      setCustomerView(targetView);
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    }
+  };
+
   return (
-    <nav className="lg:hidden fixed bottom-0 left-0 right-0 z-40 bg-white border-t border-[#EAEAEA] py-2 px-3 flex items-center justify-around shadow-lg">
+    <nav className="lg:hidden fixed bottom-0 left-0 right-0 z-40 bg-white border-t border-[#EAEAEA] pt-2 pb-[calc(0.5rem+env(safe-area-inset-bottom,0px))] px-3 flex items-center justify-around shadow-lg">
       <button
-        onClick={() => {
-          setCustomerView('home');
-          setSelectedCategory(null);
-        }}
+        onClick={() => handleNavClick('home', () => setSelectedCategory(null))}
         className={`flex flex-col items-center gap-1 text-[10px] font-semibold transition-colors ${
           customerView === 'home' ? 'text-[#FF6A00]' : 'text-[#666666]'
         }`}
@@ -329,10 +342,7 @@ export const BottomMobileNavigation: React.FC = () => {
       </button>
 
       <button
-        onClick={() => {
-          setCustomerView('shop');
-          setSelectedCategory(null);
-        }}
+        onClick={() => handleNavClick('shop', () => setSelectedCategory(null))}
         className={`flex flex-col items-center gap-1 text-[10px] font-semibold transition-colors ${
           customerView === 'shop' ? 'text-[#FF6A00]' : 'text-[#666666]'
         }`}
@@ -342,9 +352,7 @@ export const BottomMobileNavigation: React.FC = () => {
       </button>
 
       <button
-        onClick={() => {
-          setCustomerView('shop');
-        }}
+        onClick={() => handleNavClick('shop')}
         className="flex flex-col items-center gap-1 text-[10px] font-semibold text-[#666666]"
       >
         <Search className="w-5 h-5" />
@@ -352,7 +360,7 @@ export const BottomMobileNavigation: React.FC = () => {
       </button>
 
       <button
-        onClick={() => setCustomerView('orders')}
+        onClick={() => handleNavClick('orders')}
         className={`flex flex-col items-center gap-1 text-[10px] font-semibold transition-colors ${
           customerView === 'orders' || customerView === 'order-tracking'
             ? 'text-[#FF6A00]'
@@ -364,7 +372,7 @@ export const BottomMobileNavigation: React.FC = () => {
       </button>
 
       <button
-        onClick={() => setCustomerView('account')}
+        onClick={() => handleNavClick('account')}
         className={`flex flex-col items-center gap-1 text-[10px] font-semibold transition-colors ${
           customerView === 'account' ? 'text-[#FF6A00]' : 'text-[#666666]'
         }`}

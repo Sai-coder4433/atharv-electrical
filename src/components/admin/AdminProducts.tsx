@@ -15,6 +15,11 @@ import {
   Percent,
   AlertTriangle,
   Palette,
+  ArrowLeft,
+  ArrowRight,
+  Move,
+  RefreshCw,
+  Star,
 } from 'lucide-react';
 import { useApp } from '../../context/AppContext';
 import { Product, Brand, ProductVariant } from '../../types';
@@ -266,6 +271,100 @@ export const AdminProducts: React.FC = () => {
     } finally {
       setIsUploading(false);
     }
+  };
+
+  // Image Drag & Drop Reordering State & Handlers
+  const [draggedImageIndex, setDraggedImageIndex] = useState<number | null>(null);
+  const [dragOverImageIndex, setDragOverImageIndex] = useState<number | null>(null);
+
+  const handleImageReorder = (fromIndex: number, toIndex: number) => {
+    if (
+      fromIndex === toIndex ||
+      fromIndex < 0 ||
+      toIndex < 0 ||
+      fromIndex >= form.images.length ||
+      toIndex >= form.images.length
+    ) {
+      return;
+    }
+    setForm((prev) => {
+      const nextImages = [...prev.images];
+      const [movedItem] = nextImages.splice(fromIndex, 1);
+      nextImages.splice(toIndex, 0, movedItem);
+
+      // Rule: The first image in the saved sequence is default main product image unless explicitly selected
+      const currentMain = prev.mainImage;
+      const isMovedItemMain = currentMain === movedItem;
+      const wasFirstImageMain = currentMain === prev.images[0];
+
+      let nextMain = currentMain;
+      if (wasFirstImageMain || isMovedItemMain || !nextImages.includes(currentMain)) {
+        nextMain = nextImages[0] || '';
+      }
+
+      return {
+        ...prev,
+        images: nextImages,
+        mainImage: nextMain,
+      };
+    });
+  };
+
+  const handleMoveImage = (index: number, direction: 'left' | 'right') => {
+    const targetIndex = direction === 'left' ? index - 1 : index + 1;
+    handleImageReorder(index, targetIndex);
+  };
+
+  const handleReplaceImage = async (index: number, file?: File) => {
+    if (!file) return;
+    setIsUploading(true);
+    try {
+      const targetFolder = editingProduct ? `products/${editingProduct.id}` : 'products';
+      const url = await uploadToStorage(file, targetFolder);
+      setForm((prev) => {
+        const nextImages = [...prev.images];
+        const oldUrl = nextImages[index];
+        nextImages[index] = url;
+        const nextMain = prev.mainImage === oldUrl || index === 0 ? url : prev.mainImage;
+        return {
+          ...prev,
+          images: nextImages,
+          mainImage: nextMain,
+        };
+      });
+      showToast(`Image #${index + 1} replaced successfully!`, 'success');
+    } catch (err: any) {
+      showToast(err.message || 'Image replacement failed', 'error');
+    } finally {
+      setIsUploading(false);
+    }
+  };
+
+  const handleSetMainImage = (index: number) => {
+    setForm((prev) => {
+      const targetUrl = prev.images[index];
+      if (!targetUrl) return prev;
+      return {
+        ...prev,
+        mainImage: targetUrl,
+      };
+    });
+    showToast(`Image #${index + 1} set as Main Product Image!`, 'info');
+  };
+
+  const handleDeleteImage = (index: number) => {
+    setForm((prev) => {
+      const targetUrl = prev.images[index];
+      const nextImages = prev.images.filter((_, i) => i !== index);
+      const isMain = prev.mainImage === targetUrl;
+      const nextMain = isMain ? nextImages[0] || '' : prev.mainImage;
+      return {
+        ...prev,
+        mainImage: nextMain,
+        images: nextImages,
+      };
+    });
+    showToast(`Image #${index + 1} removed from gallery`, 'info');
   };
 
   const COLOR_PRESETS = [
@@ -1003,69 +1102,152 @@ export const AdminProducts: React.FC = () => {
                     </div>
                   </div>
 
-                  {/* Image Gallery Grid */}
+                  {/* Image Gallery Grid with Drag & Drop Reordering */}
                   <div>
-                    <label className="block font-bold text-gray-700 text-xs mb-2">
-                      Product Gallery ({form.images.length} {form.images.length === 1 ? 'image' : 'images'})
-                    </label>
+                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-1 mb-2">
+                      <label className="block font-bold text-gray-700 text-xs">
+                        Product Gallery ({form.images.length} {form.images.length === 1 ? 'image' : 'images'})
+                      </label>
+                      <span className="text-[11px] text-gray-500">
+                        Drag & Drop cards or use <strong>← / →</strong> arrows to set sequence. Image <strong>#1</strong> is the storefront main photo.
+                      </span>
+                    </div>
 
                     {form.images.length === 0 ? (
                       <div className="text-center py-6 bg-white border border-gray-200 rounded-xl text-xs text-gray-400">
                         No images uploaded yet. Upload at least one image above.
                       </div>
                     ) : (
-                      <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-3">
                         {form.images.map((imgUrl, i) => {
-                          const isMain = form.mainImage === imgUrl;
+                          const isMain = form.mainImage === imgUrl || (!form.mainImage && i === 0);
+                          const isDragged = draggedImageIndex === i;
+                          const isDragOver = dragOverImageIndex === i;
+
                           return (
                             <div
-                              key={i}
-                              className={`relative rounded-xl border-2 p-1.5 bg-white group overflow-hidden transition-all ${
-                                isMain ? 'border-[#FF6A00] shadow-sm' : 'border-gray-200 hover:border-gray-300'
-                              }`}
+                              key={`${imgUrl}-${i}`}
+                              draggable
+                              onDragStart={(e) => {
+                                e.dataTransfer.setData('text/plain', String(i));
+                                setDraggedImageIndex(i);
+                              }}
+                              onDragOver={(e) => {
+                                e.preventDefault();
+                                e.stopPropagation();
+                                if (dragOverImageIndex !== i) setDragOverImageIndex(i);
+                              }}
+                              onDragLeave={() => {
+                                if (dragOverImageIndex === i) setDragOverImageIndex(null);
+                              }}
+                              onDrop={(e) => {
+                                e.preventDefault();
+                                e.stopPropagation();
+                                const from =
+                                  draggedImageIndex ?? Number(e.dataTransfer.getData('text/plain'));
+                                handleImageReorder(from, i);
+                                setDraggedImageIndex(null);
+                                setDragOverImageIndex(null);
+                              }}
+                              onDragEnd={() => {
+                                setDraggedImageIndex(null);
+                                setDragOverImageIndex(null);
+                              }}
+                              className={`relative rounded-2xl border-2 p-2 bg-white flex flex-col justify-between transition-all select-none cursor-grab active:cursor-grabbing ${
+                                isDragOver
+                                  ? 'border-[#FF6A00] ring-2 ring-orange-300 scale-[1.02]'
+                                  : isMain
+                                  ? 'border-[#FF6A00] shadow-sm'
+                                  : 'border-gray-200 hover:border-gray-300'
+                              } ${isDragged ? 'opacity-40' : 'opacity-100'}`}
                             >
-                              <div className="aspect-square w-full rounded-lg bg-gray-50 overflow-hidden flex items-center justify-center">
+                              {/* Top Bar: Position Badge & Main Indicator */}
+                              <div className="flex items-center justify-between mb-1.5 z-10">
+                                <span className="px-2 py-0.5 rounded-md text-[10px] font-black bg-gray-900 text-white shadow-2xs">
+                                  #{i + 1}
+                                </span>
+                                {isMain ? (
+                                  <span className="bg-[#FF6A00] text-white text-[9px] font-bold px-2 py-0.5 rounded-full shadow-2xs flex items-center gap-1">
+                                    <Star className="w-2.5 h-2.5 fill-current" />
+                                    Main Image
+                                  </span>
+                                ) : (
+                                  <button
+                                    type="button"
+                                    onClick={() => handleSetMainImage(i)}
+                                    className="bg-gray-100 hover:bg-orange-50 hover:text-[#FF6A00] text-gray-700 text-[9px] font-bold px-2 py-0.5 rounded-full transition-colors border border-gray-200"
+                                  >
+                                    Set Main
+                                  </button>
+                                )}
+                              </div>
+
+                              {/* Image Preview Container */}
+                              <div className="aspect-square w-full rounded-xl bg-gray-50 overflow-hidden flex items-center justify-center relative p-1">
                                 <img
                                   src={imgUrl}
-                                  alt={`Product angle ${i + 1}`}
-                                  className="w-full h-full object-contain"
+                                  alt={`Product photo ${i + 1}`}
+                                  className="w-full h-full object-contain pointer-events-none"
                                 />
                               </div>
 
-                              {/* Main Image Badge */}
-                              {isMain ? (
-                                <span className="absolute top-2.5 left-2.5 bg-[#FF6A00] text-white text-[9px] font-bold px-2 py-0.5 rounded-full shadow-xs">
-                                  ★ Main Image
-                                </span>
-                              ) : (
-                                <button
-                                  type="button"
-                                  onClick={() => setForm((prev) => ({ ...prev, mainImage: imgUrl }))}
-                                  className="absolute top-2.5 left-2.5 bg-white/90 hover:bg-white text-gray-700 text-[9px] font-semibold px-2 py-0.5 rounded-full shadow-xs border border-gray-200 opacity-0 group-hover:opacity-100 transition-opacity"
-                                >
-                                  Set Main
-                                </button>
-                              )}
+                              {/* Card Action Controls */}
+                              <div className="mt-2 pt-1.5 border-t border-gray-100 flex items-center justify-between gap-1 text-xs">
+                                <div className="flex items-center gap-1">
+                                  {/* Move Left Button */}
+                                  <button
+                                    type="button"
+                                    disabled={i === 0}
+                                    onClick={() => handleMoveImage(i, 'left')}
+                                    className="p-1 rounded bg-gray-100 hover:bg-gray-200 text-gray-700 disabled:opacity-25 disabled:cursor-not-allowed transition-colors"
+                                    title="Move earlier in sequence"
+                                  >
+                                    <ArrowLeft className="w-3 h-3" />
+                                  </button>
+                                  {/* Move Right Button */}
+                                  <button
+                                    type="button"
+                                    disabled={i === form.images.length - 1}
+                                    onClick={() => handleMoveImage(i, 'right')}
+                                    className="p-1 rounded bg-gray-100 hover:bg-gray-200 text-gray-700 disabled:opacity-25 disabled:cursor-not-allowed transition-colors"
+                                    title="Move later in sequence"
+                                  >
+                                    <ArrowRight className="w-3 h-3" />
+                                  </button>
+                                </div>
 
-                              {/* Delete button */}
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  setForm((prev) => {
-                                    const nextImages = prev.images.filter((img) => img !== imgUrl);
-                                    const nextMain = isMain ? nextImages[0] || '' : prev.mainImage;
-                                    return {
-                                      ...prev,
-                                      mainImage: nextMain,
-                                      images: nextImages,
-                                    };
-                                  });
-                                }}
-                                className="absolute top-2.5 right-2.5 w-6 h-6 rounded-full bg-red-50 hover:bg-red-100 text-red-600 flex items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity shadow-xs"
-                                title="Remove Image"
-                              >
-                                <Trash2 className="w-3.5 h-3.5" />
-                              </button>
+                                <div className="flex items-center gap-1">
+                                  {/* Inline Image Replacement */}
+                                  <label
+                                    className="cursor-pointer p-1 rounded bg-gray-100 hover:bg-orange-50 hover:text-[#FF6A00] text-gray-700 transition-colors flex items-center gap-0.5 text-[10px] font-bold"
+                                    title="Replace this image with a new photo"
+                                  >
+                                    <input
+                                      type="file"
+                                      accept="image/*"
+                                      onChange={(e) => {
+                                        if (e.target.files?.[0]) {
+                                          handleReplaceImage(i, e.target.files[0]);
+                                        }
+                                        e.target.value = '';
+                                      }}
+                                      hidden
+                                    />
+                                    <RefreshCw className="w-3 h-3" />
+                                    <span>Replace</span>
+                                  </label>
+
+                                  {/* Delete Image */}
+                                  <button
+                                    type="button"
+                                    onClick={() => handleDeleteImage(i)}
+                                    className="p-1 rounded bg-red-50 hover:bg-red-100 text-red-600 transition-colors"
+                                    title="Delete image"
+                                  >
+                                    <Trash2 className="w-3 h-3" />
+                                  </button>
+                                </div>
+                              </div>
                             </div>
                           );
                         })}

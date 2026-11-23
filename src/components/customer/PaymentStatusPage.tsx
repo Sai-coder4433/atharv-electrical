@@ -17,6 +17,7 @@ import {
 import { useApp } from '../../context/AppContext';
 import { verifyCashfreePaymentSession } from '../../firebase/services';
 import { Order } from '../../types';
+import { InvoiceModal } from './InvoiceModal';
 
 export const PaymentStatusPage: React.FC = () => {
   const [searchParams] = useSearchParams();
@@ -30,6 +31,7 @@ export const PaymentStatusPage: React.FC = () => {
   const [order, setOrder] = useState<Order | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [pollCount, setPollCount] = useState(0);
+  const [isInvoiceOpen, setIsInvoiceOpen] = useState(false);
 
   const verifyPayment = async (attempt: number = 0) => {
     if (!orderId) {
@@ -122,18 +124,18 @@ export const PaymentStatusPage: React.FC = () => {
                 Payment Confirmed · Cashfree Production Verified
               </span>
               <h1 className="text-2xl sm:text-3xl font-heading font-extrabold text-[#171717]">
-                Thank You for Your Order!
+                Payment Successful — Your Order Has Been Confirmed!
               </h1>
               <p className="text-xs text-gray-500 max-w-md mx-auto">
-                Your payment was received successfully. We are preparing your order for express dispatch from our Chakan showroom.
+                Thank you for your purchase from Atharv Electrical. We have received your payment and confirmed your order. Dispatch preparation is now in progress.
               </p>
             </div>
 
             {/* Order Details Card */}
             <div className="bg-gray-50/80 rounded-2xl p-5 border border-gray-100 space-y-3.5 text-xs">
               <div className="flex justify-between items-center pb-3 border-b border-gray-200">
-                <span className="text-gray-500">Order Reference</span>
-                <span className="font-mono font-bold text-gray-900">{orderId}</span>
+                <span className="text-gray-500">Confirmed Order ID</span>
+                <span className="font-mono font-bold text-gray-900">{order?.orderNumber || orderId}</span>
               </div>
               {order?.cashfreePaymentId && (
                 <div className="flex justify-between items-center pb-3 border-b border-gray-200">
@@ -182,20 +184,27 @@ export const PaymentStatusPage: React.FC = () => {
             </div>
 
             {/* Action Buttons */}
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2">
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-2">
               <button
                 onClick={() => {
                   if (order) setSelectedOrderForTracking(order);
                   navigate('/order-tracking');
                 }}
-                className="w-full py-3 px-4 rounded-xl text-xs font-bold text-white bg-atharvay-gradient shadow-xs hover:shadow transition-all flex items-center justify-center gap-2"
+                className="w-full py-3 px-3 rounded-xl text-xs font-bold text-white bg-atharvay-gradient shadow-xs hover:shadow transition-all flex items-center justify-center gap-1.5"
               >
                 <Truck className="w-4 h-4" />
                 <span>Track My Order</span>
               </button>
               <button
+                onClick={() => setIsInvoiceOpen(true)}
+                className="w-full py-3 px-3 rounded-xl text-xs font-bold text-gray-800 bg-gray-100 hover:bg-gray-200 transition-all flex items-center justify-center gap-1.5 border border-gray-200"
+              >
+                <FileText className="w-4 h-4 text-[#FF6A00]" />
+                <span>Download Tax Invoice</span>
+              </button>
+              <button
                 onClick={() => navigate('/shop')}
-                className="w-full py-3 px-4 rounded-xl text-xs font-bold text-gray-700 bg-gray-100 hover:bg-gray-200 transition-all flex items-center justify-center gap-2"
+                className="w-full py-3 px-3 rounded-xl text-xs font-bold text-gray-700 bg-gray-100 hover:bg-gray-200 transition-all flex items-center justify-center gap-1.5"
               >
                 <ShoppingBag className="w-4 h-4" />
                 <span>Continue Shopping</span>
@@ -209,13 +218,13 @@ export const PaymentStatusPage: React.FC = () => {
             </div>
             <div>
               <span className="text-[11px] font-bold tracking-wider text-amber-600 uppercase bg-amber-50 px-3 py-1 rounded-full inline-block">
-                Payment Verification Pending
+                Payment Pending
               </span>
               <h1 className="text-2xl font-heading font-extrabold text-[#171717] mt-2">
-                Awaiting Bank Confirmation
+                Payment Pending — Complete your payment to confirm your order
               </h1>
               <p className="text-xs text-gray-500 mt-1 max-w-md mx-auto">
-                Your payment for Order <strong className="font-mono">{orderId}</strong> is awaiting final confirmation from Cashfree or your issuing bank.
+                Your checkout request <strong className="font-mono">{orderId}</strong> has been created. Awaiting payment confirmation from Cashfree. Your order will be confirmed immediately once the transaction is completed.
               </p>
             </div>
 
@@ -225,7 +234,7 @@ export const PaymentStatusPage: React.FC = () => {
                 Did you complete the payment?
               </p>
               <p className="text-[11px] text-amber-700 mt-1">
-                If the amount was debited from your account, your order will be automatically confirmed within a few minutes once Cashfree delivers the webhook notification.
+                If the amount was debited from your account, your order will be automatically confirmed within a few moments as soon as Cashfree returns the verified transaction.
               </p>
             </div>
 
@@ -241,10 +250,10 @@ export const PaymentStatusPage: React.FC = () => {
                 <span>Check Status Again</span>
               </button>
               <button
-                onClick={() => navigate('/orders')}
+                onClick={() => navigate('/shop')}
                 className="flex-1 py-3 px-4 rounded-xl text-xs font-bold text-gray-700 bg-gray-100 hover:bg-gray-200 flex items-center justify-center gap-2"
               >
-                <span>View Order History</span>
+                <span>Return to Store</span>
               </button>
             </div>
           </div>
@@ -304,6 +313,13 @@ export const PaymentStatusPage: React.FC = () => {
           </div>
         </div>
       </div>
+
+      {/* Tax Invoice Generator Modal */}
+      <InvoiceModal
+        order={order}
+        isOpen={isInvoiceOpen}
+        onClose={() => setIsInvoiceOpen(false)}
+      />
     </div>
   );
 };

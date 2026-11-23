@@ -6,6 +6,7 @@ import {
   SubcategoryItem,
   BrandItem,
   Order,
+  CheckoutRequest,
   Customer,
   Coupon,
   HeroBanner,
@@ -87,6 +88,7 @@ import {
   subscribeToFirestoreSubcategories,
   subscribeToFirestoreBrands,
   subscribeToFirestoreOrders,
+  subscribeToCheckoutRequests,
   requestRazorpayOrder,
   verifyRazorpaySignature,
   createCashfreePaymentOrder,
@@ -178,6 +180,7 @@ interface AppContextType {
   heroBanners: HeroBanner[];
   reviews: ProductReview[];
   payments: PaymentRecord[];
+  checkoutRequests: CheckoutRequest[];
   storeSettings: StoreSettings;
   updateStoreSettings: (settings: Partial<StoreSettings>) => void | Promise<void>;
 
@@ -455,6 +458,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const [reviews, setReviews] = useState<ProductReview[]>([]);
   const [payments, setPayments] = useState<PaymentRecord[]>([]);
+  const [checkoutRequests, setCheckoutRequests] = useState<CheckoutRequest[]>([]);
   const [shipments, setShipments] = useState<ShipmentRecord[]>(() => {
     try {
       const saved = localStorage.getItem('ae_shipments');
@@ -710,6 +714,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     const unsubOrders = subscribeToFirestoreOrders((liveOrders) => {
       setOrders(liveOrders || []);
     });
+    const unsubCheckoutRequests = subscribeToCheckoutRequests((liveRequests) => {
+      setCheckoutRequests(liveRequests || []);
+    });
     const unsubCustomers = subscribeToFirestoreCustomers((liveCusts) => {
       if (liveCusts && liveCusts.length > 0) setCustomers(liveCusts);
     });
@@ -749,6 +756,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       unsubSettings();
       unsubShipments();
       unsubNotifs();
+      unsubCheckoutRequests();
     };
   }, []);
 
@@ -1988,6 +1996,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         heroBanners,
         reviews,
         payments,
+        checkoutRequests,
         shipments,
         storeSettings,
         updateStoreSettings,

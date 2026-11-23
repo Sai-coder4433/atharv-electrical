@@ -80,6 +80,12 @@ service cloud.firestore {
       allow write: if isAdmin();
     }
 
+    // Checkout Requests: Public read to verify status, Admin can manage all
+    match /checkout_requests/{requestId} {
+      allow read: if true;
+      allow write: if isAdmin();
+    }
+
     // Shipments: public read tracking, admin write
     match /shipments/{shipmentId} {
       allow read: if true;

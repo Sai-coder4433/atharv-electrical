@@ -76,15 +76,30 @@ export const HomePage: React.FC<HomePageProps> = ({ onOpenProductDetail }) => {
             </p>
           </div>
         ) : (
-          <div className="grid grid-cols-2 lg:grid-cols-4 gap-4 sm:gap-6">
-            {featuredProducts.map((product) => (
-              <ProductCard
-                key={product.id}
-                product={product}
-                onOpenDetail={onOpenProductDetail}
-              />
-            ))}
-          </div>
+          <>
+            {/* Mobile Swipeable Horizontal Row (Blinkit / Flipkart style) */}
+            <div className="flex sm:hidden overflow-x-auto snap-x snap-mandatory no-scrollbar gap-3 px-4 -mx-4 pb-3">
+              {featuredProducts.map((product) => (
+                <div key={product.id} className="w-[175px] shrink-0 snap-start flex">
+                  <ProductCard
+                    product={product}
+                    onOpenDetail={onOpenProductDetail}
+                  />
+                </div>
+              ))}
+            </div>
+
+            {/* Desktop Multi-column Grid */}
+            <div className="hidden sm:grid sm:grid-cols-2 lg:grid-cols-4 gap-4 sm:gap-6">
+              {featuredProducts.map((product) => (
+                <ProductCard
+                  key={product.id}
+                  product={product}
+                  onOpenDetail={onOpenProductDetail}
+                />
+              ))}
+            </div>
+          </>
         )}
       </section>
 
@@ -115,7 +130,20 @@ export const HomePage: React.FC<HomePageProps> = ({ onOpenProductDetail }) => {
             </button>
           </div>
 
-          <div className="grid grid-cols-2 lg:grid-cols-4 gap-4 sm:gap-6">
+          {/* Mobile Swipeable Horizontal Row */}
+          <div className="flex sm:hidden overflow-x-auto snap-x snap-mandatory no-scrollbar gap-3 px-4 -mx-4 pb-3">
+            {fansCollection.map((product) => (
+              <div key={product.id} className="w-[175px] shrink-0 snap-start flex">
+                <ProductCard
+                  product={product}
+                  onOpenDetail={onOpenProductDetail}
+                />
+              </div>
+            ))}
+          </div>
+
+          {/* Desktop Multi-column Grid */}
+          <div className="hidden sm:grid sm:grid-cols-2 lg:grid-cols-4 gap-4 sm:gap-6">
             {fansCollection.map((product) => (
               <ProductCard
                 key={product.id}
@@ -154,7 +182,20 @@ export const HomePage: React.FC<HomePageProps> = ({ onOpenProductDetail }) => {
             </button>
           </div>
 
-          <div className="grid grid-cols-2 lg:grid-cols-4 gap-4 sm:gap-6">
+          {/* Mobile Swipeable Horizontal Row */}
+          <div className="flex sm:hidden overflow-x-auto snap-x snap-mandatory no-scrollbar gap-3 px-4 -mx-4 pb-3">
+            {lightsCollection.map((product) => (
+              <div key={product.id} className="w-[175px] shrink-0 snap-start flex">
+                <ProductCard
+                  product={product}
+                  onOpenDetail={onOpenProductDetail}
+                />
+              </div>
+            ))}
+          </div>
+
+          {/* Desktop Multi-column Grid */}
+          <div className="hidden sm:grid sm:grid-cols-2 lg:grid-cols-4 gap-4 sm:gap-6">
             {lightsCollection.map((product) => (
               <ProductCard
                 key={product.id}
@@ -193,7 +234,20 @@ export const HomePage: React.FC<HomePageProps> = ({ onOpenProductDetail }) => {
             </button>
           </div>
 
-          <div className="grid grid-cols-2 lg:grid-cols-4 gap-4 sm:gap-6">
+          {/* Mobile Swipeable Horizontal Row */}
+          <div className="flex sm:hidden overflow-x-auto snap-x snap-mandatory no-scrollbar gap-3 px-4 -mx-4 pb-3">
+            {switchesCollection.map((product) => (
+              <div key={product.id} className="w-[175px] shrink-0 snap-start flex">
+                <ProductCard
+                  product={product}
+                  onOpenDetail={onOpenProductDetail}
+                />
+              </div>
+            ))}
+          </div>
+
+          {/* Desktop Multi-column Grid */}
+          <div className="hidden sm:grid sm:grid-cols-2 lg:grid-cols-4 gap-4 sm:gap-6">
             {switchesCollection.map((product) => (
               <ProductCard
                 key={product.id}
@@ -232,7 +286,20 @@ export const HomePage: React.FC<HomePageProps> = ({ onOpenProductDetail }) => {
             </button>
           </div>
 
-          <div className="grid grid-cols-2 lg:grid-cols-4 gap-4 sm:gap-6">
+          {/* Mobile Swipeable Horizontal Row */}
+          <div className="flex sm:hidden overflow-x-auto snap-x snap-mandatory no-scrollbar gap-3 px-4 -mx-4 pb-3">
+            {wiresCollection.map((product) => (
+              <div key={product.id} className="w-[175px] shrink-0 snap-start flex">
+                <ProductCard
+                  product={product}
+                  onOpenDetail={onOpenProductDetail}
+                />
+              </div>
+            ))}
+          </div>
+
+          {/* Desktop Multi-column Grid */}
+          <div className="hidden sm:grid sm:grid-cols-2 lg:grid-cols-4 gap-4 sm:gap-6">
             {wiresCollection.map((product) => (
               <ProductCard
                 key={product.id}

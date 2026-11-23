@@ -151,6 +151,32 @@ export interface DeliveryAddress {
   isDefault?: boolean;
 }
 
+export interface CheckoutRequest {
+  id: string;
+  orderId: string;
+  checkoutRequestId: string;
+  userId?: string | null;
+  customerName: string;
+  customerPhone: string;
+  customerEmail: string;
+  items: CartItem[];
+  subtotal: number;
+  discount: number;
+  deliveryCharge: number;
+  totalAmount: number;
+  couponCode?: string | null;
+  deliveryAddress: DeliveryAddress;
+  paymentMethod: 'Cashfree' | 'Razorpay' | 'UPI' | 'Card' | 'COD';
+  paymentStatus: 'Pending' | 'Paid' | 'Failed' | 'Cancelled';
+  status: 'PAYMENT_PENDING' | 'PAYMENT_SUCCESS' | 'PAYMENT_FAILED' | 'PAYMENT_CANCELLED';
+  cashfreeOrderId?: string;
+  paymentSessionId?: string;
+  cashfreePaymentId?: string;
+  confirmedOrderId?: string;
+  createdAt: string;
+  updatedAt?: any;
+}
+
 export interface Order {
   id: string;
   orderNumber: string;
