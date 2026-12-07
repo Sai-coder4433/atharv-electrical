@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import {
   LayoutDashboard,
   Package,
@@ -24,7 +24,19 @@ import {
   Bell,
   Menu,
   X,
+  RotateCcw,
+  Volume2,
 } from 'lucide-react';
+import {
+  subscribeToAdminNewConfirmedOrders,
+  subscribeToAdminNewNotificationEvents,
+} from '../../firebase/services';
+import {
+  setupAdminPushNotifications,
+  showAdminDesktopNotification,
+  subscribeToForegroundPushMessages,
+} from '../../firebase/messaging';
+import { orderAlertAudio } from '../../utils/orderAlertAudio';
 import { Logo } from '../common/Logo';
 import { useApp } from '../../context/AppContext';
 import { AdminDashboard } from './AdminDashboard';
@@ -48,6 +60,9 @@ import { AdminSalesAnalytics } from './AdminSalesAnalytics';
 import { AdminProductAnalytics } from './AdminProductAnalytics';
 import { AdminFinancials } from './AdminFinancials';
 import { AdminNotifications } from './AdminNotifications';
+import { AdminProductOrdering } from './AdminProductOrdering';
+import { AdminNewArrivals } from './AdminNewArrivals';
+import { AdminCancellations } from './AdminCancellations';
 import { useNavigate, useLocation } from 'react-router-dom';
 
 interface NavItem {
@@ -77,7 +92,327 @@ export const AdminLayout: React.FC = () => {
 
   const navigate = useNavigate();
   const location = useLocation();
+  const navigateRef = useRef(navigate);
+  const setAdminViewRef = useRef(setAdminView);
+  useEffect(() => {
+    navigateRef.current = navigate;
+  }, [navigate]);
+  useEffect(() => {
+    setAdminViewRef.current = setAdminView;
+  }, [setAdminView]);
+
   const [isMobileDrawerOpen, setIsMobileDrawerOpen] = useState(false);
+  const [activeAlert, setActiveAlert] = useState<{
+    key: string;
+    title: string;
+    subtitle: string;
+    timestamp?: string;
+    targetPath: string;
+    targetAdminView: string;
+    ctaLabel: string;
+  } | null>(null);
+  const [autoplayBlockedNotice, setAutoplayBlockedNotice] = useState(false);
+  const pendingAlertQueueRef = useRef<typeof activeAlert>(null);
+  const alertedKeysRef = useRef<Set<string>>(new Set());
+  const alertClearTimerRef = useRef<number | null>(null);
+
+  // Unlock browser WebAudio on first legitimate Admin interaction (mouse, touch, keyboard)
+  useEffect(() => {
+    if (!authUser?.isAdmin) return;
+
+    const handleFirstInteraction = async () => {
+      const unlocked = await orderAlertAudio.unlockAudio();
+      if (unlocked) {
+        setAutoplayBlockedNotice(false);
+        if (pendingAlertQueueRef.current) {
+          const queuedAlert = pendingAlertQueueRef.current;
+          pendingAlertQueueRef.current = null;
+          const res = await orderAlertAudio.playNewOrderAlert(20000);
+          if (res.played) {
+            setActiveAlert(queuedAlert);
+            if (alertClearTimerRef.current) window.clearTimeout(alertClearTimerRef.current);
+            alertClearTimerRef.current = window.setTimeout(() => setActiveAlert(null), 20000);
+          }
+        }
+      }
+    };
+
+    window.addEventListener('pointerdown', handleFirstInteraction, { passive: true });
+    window.addEventListener('keydown', handleFirstInteraction, { passive: true });
+    window.addEventListener('touchstart', handleFirstInteraction, { passive: true });
+    window.addEventListener('click', handleFirstInteraction, { passive: true });
+    return () => {
+      window.removeEventListener('pointerdown', handleFirstInteraction);
+      window.removeEventListener('keydown', handleFirstInteraction);
+      window.removeEventListener('touchstart', handleFirstInteraction);
+      window.removeEventListener('click', handleFirstInteraction);
+    };
+  }, [authUser?.isAdmin]);
+
+  // Centralized Admin Alert Listener (stays mounted across ALL /admin/* pages; tears down ONLY on logout/unmount)
+  useEffect(() => {
+    if (!authUser?.isAdmin) return;
+
+    let isDisposed = false;
+
+    const triggerUnifiedAlert = async (params: {
+      dedupeKeys: string[];
+      title: string;
+      subtitle: string;
+      timestamp?: string;
+      desktopOrderId?: string;
+      desktopOrderNumber?: string;
+      desktopAmount?: number;
+      desktopNotifId?: string;
+      desktopTag: string;
+      targetPath: string;
+      targetAdminView: string;
+      ctaLabel: string;
+    }) => {
+      const validKeys = params.dedupeKeys.filter(Boolean);
+      if (validKeys.length === 0) return;
+      if (validKeys.some((k) => alertedKeysRef.current.has(k))) {
+        return;
+      }
+      validKeys.forEach((k) => alertedKeysRef.current.add(k));
+
+      const bannerData = {
+        key: validKeys[0],
+        title: params.title,
+        subtitle: params.subtitle,
+        timestamp: params.timestamp,
+        targetPath: params.targetPath,
+        targetAdminView: params.targetAdminView,
+        ctaLabel: params.ctaLabel,
+      };
+
+      setActiveAlert(bannerData);
+      if (alertClearTimerRef.current) window.clearTimeout(alertClearTimerRef.current);
+      alertClearTimerRef.current = window.setTimeout(() => {
+        setActiveAlert(null);
+      }, 20000);
+
+      showAdminDesktopNotification({
+        orderId: params.desktopOrderId,
+        orderNumber: params.desktopOrderNumber,
+        totalAmount: params.desktopAmount,
+        notifId: params.desktopNotifId,
+        title: params.title,
+        body: params.subtitle,
+        tag: params.desktopTag,
+        timestamp: params.timestamp,
+        onClick: () => {
+          setAdminViewRef.current(params.targetAdminView);
+          navigateRef.current(params.targetPath);
+        },
+      });
+
+      const res = await orderAlertAudio.playNewOrderAlert(20000);
+      if (!isDisposed && res.played) {
+        setAutoplayBlockedNotice(false);
+      } else if (!isDisposed && res.reason === 'autoplay_blocked') {
+        pendingAlertQueueRef.current = bannerData;
+        setAutoplayBlockedNotice(true);
+      }
+    };
+
+    // 1. Primary Business Notification Centre real-time listener (all Admin event types)
+    const unsubscribeNotifications = subscribeToAdminNewNotificationEvents((notif) => {
+      const isOrderLink = notif.relatedType === 'order' && Boolean(notif.relatedId);
+      const isConfirmedOrderNotif =
+        notif.id.startsWith('order_confirmed_') ||
+        (notif.type === 'payment_success' && isOrderLink);
+
+      const dedupeKeys = [`notif:${notif.id}`];
+      if (isConfirmedOrderNotif && notif.relatedId) {
+        dedupeKeys.push(`order:${notif.relatedId}`);
+      }
+
+      let targetPath = '/admin/notifications';
+      let targetAdminView = 'notifications';
+      let ctaLabel = 'View Notification';
+
+      if (isOrderLink && notif.relatedId) {
+        if (notif.type === 'order_cancelled' || notif.type === 'refund_requested') {
+          targetPath = '/admin/cancellations';
+          targetAdminView = 'cancellations';
+          ctaLabel = 'Review Request';
+        } else {
+          targetPath = `/admin/orders?orderId=${encodeURIComponent(notif.relatedId)}`;
+          targetAdminView = 'orders';
+          ctaLabel = 'Open Order Details';
+        }
+      } else if (notif.relatedType === 'product' || notif.type === 'low_stock' || notif.type === 'out_of_stock') {
+        targetPath = '/admin/inventory';
+        targetAdminView = 'inventory';
+        ctaLabel = 'View Inventory';
+      } else if (notif.relatedType === 'customer') {
+        targetPath = '/admin/crm';
+        targetAdminView = 'crm';
+        ctaLabel = 'View Customer';
+      }
+
+      void triggerUnifiedAlert({
+        dedupeKeys,
+        title: notif.title || 'New Business Alert',
+        subtitle: notif.description || '',
+        timestamp: notif.timestamp,
+        desktopOrderId: isOrderLink ? notif.relatedId : undefined,
+        desktopOrderNumber: notif.orderNumber,
+        desktopAmount: notif.amount,
+        desktopNotifId: notif.id,
+        desktopTag:
+          isConfirmedOrderNotif && notif.relatedId
+            ? `ae-order-${notif.relatedId}`
+            : `ae-notif-${notif.id}`,
+        targetPath,
+        targetAdminView,
+        ctaLabel,
+      });
+    });
+
+    // 2. Real-time Paid/Confirmed Orders safety listener (deduplicated with notifications collection)
+    const unsubscribeOrders = subscribeToAdminNewConfirmedOrders((newOrder) => {
+      const amountSuffix =
+        typeof newOrder.totalAmount === 'number' && newOrder.totalAmount > 0
+          ? ` – ₹${newOrder.totalAmount.toLocaleString('en-IN')}`
+          : '';
+      void triggerUnifiedAlert({
+        dedupeKeys: [`order:${newOrder.id}`, `notif:order_confirmed_${newOrder.id}`],
+        title: 'New Order Received!',
+        subtitle: `Order #${newOrder.orderNumber}${amountSuffix}`,
+        timestamp: newOrder.createdAt,
+        desktopOrderId: newOrder.id,
+        desktopOrderNumber: newOrder.orderNumber,
+        desktopAmount: newOrder.totalAmount,
+        desktopTag: `ae-order-${newOrder.id}`,
+        targetPath: `/admin/orders?orderId=${encodeURIComponent(newOrder.id)}`,
+        targetAdminView: 'orders',
+        ctaLabel: 'Open Order Details',
+      });
+    });
+
+    // 3. Foreground FCM Web Push listener (deduplicated via shared dedupeKeys + browser notification tag)
+    let unsubFcmForeground = () => {};
+    void subscribeToForegroundPushMessages((payload) => {
+      const data = payload?.data || {};
+      if (data.isTest === 'true') {
+        showAdminDesktopNotification({
+          orderId: data.orderId || undefined,
+          orderNumber: data.orderNumber || 'TEST-ALERT',
+          totalAmount: data.amount ? Number(data.amount) : 5200,
+          notifId: `test_${Date.now()}`,
+          title: data.title || 'New Order Received! (Admin Test)',
+          body: data.body || 'Order #TEST-ALERT – ₹5,200',
+          tag: data.tag || `ae-admin-test-${Date.now()}`,
+          timestamp: data.timestamp,
+          onClick: () => {
+            setAdminViewRef.current('orders');
+            navigateRef.current('/admin/orders');
+          },
+        });
+        return;
+      }
+
+      if (data.notifId) {
+        const targetPath = data.clickUrl || '/admin/notifications';
+        const targetAdminView = targetPath.includes('/cancellations')
+          ? 'cancellations'
+          : targetPath.includes('/inventory')
+          ? 'inventory'
+          : targetPath.includes('/orders')
+          ? 'orders'
+          : 'notifications';
+        void triggerUnifiedAlert({
+          dedupeKeys: [`notif:${data.notifId}`, data.orderId ? `order:${data.orderId}` : ''],
+          title: data.title || 'New Business Alert',
+          subtitle: data.body || '',
+          timestamp: data.timestamp,
+          desktopOrderId: data.orderId || undefined,
+          desktopOrderNumber: data.orderNumber || undefined,
+          desktopAmount: data.amount ? Number(data.amount) : undefined,
+          desktopNotifId: data.notifId,
+          desktopTag: data.tag || `ae-notif-${data.notifId}`,
+          targetPath,
+          targetAdminView,
+          ctaLabel: targetAdminView === 'orders' ? 'Open Order Details' : 'View Alert',
+        });
+        return;
+      }
+
+      if (!data.orderId) return;
+      const amountVal = data.amount ? Number(data.amount) : undefined;
+      const amountSuffix =
+        typeof amountVal === 'number' && amountVal > 0 ? ` – ₹${amountVal.toLocaleString('en-IN')}` : '';
+      void triggerUnifiedAlert({
+        dedupeKeys: [`order:${data.orderId}`, `notif:order_confirmed_${data.orderId}`],
+        title: data.title || 'New Order Received!',
+        subtitle: data.body || `Order #${data.orderNumber || data.orderId}${amountSuffix}`,
+        timestamp: data.timestamp,
+        desktopOrderId: data.orderId,
+        desktopOrderNumber: data.orderNumber || data.orderId,
+        desktopAmount: amountVal,
+        desktopTag: data.tag || `ae-order-${data.orderId}`,
+        targetPath: `/admin/orders?orderId=${encodeURIComponent(data.orderId)}`,
+        targetAdminView: 'orders',
+        ctaLabel: 'Open Order Details',
+      });
+    }).then((unsub) => {
+      if (isDisposed) {
+        unsub();
+      } else {
+        unsubFcmForeground = unsub;
+      }
+    });
+
+    // Silently register/refresh FCM device token ONLY if permission was already granted
+    if (typeof Notification !== 'undefined' && Notification.permission === 'granted') {
+      void setupAdminPushNotifications(authUser, { allowPrompt: false });
+    }
+
+    const handleVisibilityRefresh = () => {
+      if (
+        document.visibilityState === 'visible' &&
+        typeof Notification !== 'undefined' &&
+        Notification.permission === 'granted'
+      ) {
+        void setupAdminPushNotifications(authUser, { allowPrompt: false });
+      }
+    };
+    document.addEventListener('visibilitychange', handleVisibilityRefresh);
+
+    // Handle click events forwarded from Service Worker to already-open Admin tab
+    const handleSwMessage = (event: MessageEvent) => {
+      if (event?.data?.type === 'AE_OPEN_ADMIN_ORDER') {
+        const targetUrl = event.data.url || (event.data.orderId ? `/admin/orders?orderId=${encodeURIComponent(event.data.orderId)}` : '/admin/orders');
+        const nextView = targetUrl.includes('/cancellations')
+          ? 'cancellations'
+          : targetUrl.includes('/inventory')
+          ? 'inventory'
+          : targetUrl.includes('/notifications')
+          ? 'notifications'
+          : 'orders';
+        setAdminViewRef.current(nextView);
+        navigateRef.current(targetUrl);
+      }
+    };
+    if ('serviceWorker' in navigator) {
+      navigator.serviceWorker.addEventListener('message', handleSwMessage);
+    }
+
+    return () => {
+      isDisposed = true;
+      if (alertClearTimerRef.current) window.clearTimeout(alertClearTimerRef.current);
+      orderAlertAudio.stop();
+      unsubscribeNotifications();
+      unsubscribeOrders();
+      unsubFcmForeground();
+      document.removeEventListener('visibilitychange', handleVisibilityRefresh);
+      if ('serviceWorker' in navigator) {
+        navigator.serviceWorker.removeEventListener('message', handleSwMessage);
+      }
+    };
+  }, [authUser?.isAdmin, authUser?.uid]);
 
   // Extract current subroute from router path (e.g., "/admin/products" -> "products")
   const pathParts = location.pathname.split('/').filter(Boolean);
@@ -117,6 +452,8 @@ export const AdminLayout: React.FC = () => {
       title: 'CATALOG & INVENTORY',
       items: [
         { id: 'products', label: 'All Products', icon: Package },
+        { id: 'product-ordering', label: 'Sort & Display Order', icon: TrendingUp },
+        { id: 'new-arrivals', label: 'New Arrivals Manager', icon: Award },
         { id: 'categories', label: 'Categories', icon: Layers },
         { id: 'subcategories', label: 'Subcategories', icon: FolderTree },
         { id: 'brands', label: 'Brands', icon: Award },
@@ -138,6 +475,24 @@ export const AdminLayout: React.FC = () => {
           icon: ShoppingBag,
           badge: pendingOrdersCount > 0 ? pendingOrdersCount : undefined,
           badgeColor: 'bg-orange-500 text-white',
+        },
+        {
+          id: 'cancellations',
+          label: 'Cancellations & Returns',
+          icon: RotateCcw,
+          badge:
+            orders.filter((o) =>
+              ['Cancellation Requested', 'Refund Pending'].includes(o.cancellationStatus || '') ||
+              [
+                'Return Requested',
+                'Return In Transit',
+                'Return Received',
+                'Inspection Pending',
+                'Product Received / Inspection Pending',
+                'Refund Approved',
+              ].includes(o.returnStatus || '')
+            ).length || undefined,
+          badgeColor: 'bg-purple-600 text-white',
         },
         {
           id: 'shipping',
@@ -361,6 +716,39 @@ export const AdminLayout: React.FC = () => {
 
         {/* View Component Body */}
         <main className="p-4 sm:p-8 flex-1 overflow-y-auto">
+          {activeAlert && (
+            <div className="mb-4 px-4 py-2.5 rounded-2xl bg-emerald-50 border border-emerald-200 text-emerald-900 text-xs flex flex-wrap items-center justify-between gap-3 animate-in fade-in">
+              <div className="flex items-center gap-2 font-bold min-w-0">
+                <Volume2 className="w-4 h-4 text-[#168A45] animate-pulse shrink-0" />
+                <span className="truncate">
+                  {activeAlert.title}
+                  {activeAlert.subtitle ? ` · ${activeAlert.subtitle}` : ''}
+                  {activeAlert.timestamp
+                    ? ` · ${new Date(activeAlert.timestamp).toLocaleTimeString('en-IN', {
+                        hour: '2-digit',
+                        minute: '2-digit',
+                        hour12: true,
+                      })}`
+                    : ''}
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setAdminView(activeAlert.targetAdminView);
+                  navigate(activeAlert.targetPath);
+                }}
+                className="px-3 py-1 rounded-lg bg-[#168A45] text-white font-bold text-[11px] hover:bg-green-700 shrink-0"
+              >
+                {activeAlert.ctaLabel}
+              </button>
+            </div>
+          )}
+          {autoplayBlockedNotice && !activeAlert && (
+            <div className="mb-4 px-4 py-2.5 rounded-2xl bg-amber-50 border border-amber-200 text-amber-900 text-xs flex items-center justify-between gap-3">
+              <span>A new business alert arrived while browser audio permission was waiting for page interaction. Click anywhere on the Admin Panel to unlock &amp; play sound.</span>
+            </div>
+          )}
           {currentSubroute === 'dashboard' && <AdminDashboard onNavigate={handleNavClick} />}
           {(currentSubroute === 'crm' || currentSubroute === 'customers') && <AdminCRM />}
           {currentSubroute === 'sales-analytics' && <AdminSalesAnalytics />}
@@ -368,11 +756,14 @@ export const AdminLayout: React.FC = () => {
           {(currentSubroute === 'financials' || currentSubroute === 'payments') && <AdminFinancials />}
           {currentSubroute === 'notifications' && <AdminNotifications />}
           {currentSubroute === 'products' && <AdminProducts />}
+          {(currentSubroute === 'product-ordering' || currentSubroute === 'ordering') && <AdminProductOrdering />}
+          {(currentSubroute === 'new-arrivals' || currentSubroute === 'arrivals') && <AdminNewArrivals />}
           {currentSubroute === 'categories' && <AdminCategories />}
           {currentSubroute === 'subcategories' && <AdminSubcategories />}
           {currentSubroute === 'brands' && <AdminBrands />}
           {currentSubroute === 'inventory' && <AdminInventory />}
           {currentSubroute === 'orders' && <AdminOrders />}
+          {(currentSubroute === 'cancellations' || currentSubroute === 'returns') && <AdminCancellations />}
           {currentSubroute === 'shipping' && <AdminShipping />}
           {currentSubroute === 'coupons' && <AdminCoupons />}
           {currentSubroute === 'offers' && <AdminCoupons />}

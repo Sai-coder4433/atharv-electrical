@@ -13,6 +13,7 @@ import {
 } from 'lucide-react';
 import { Logo } from './Logo';
 import { useApp } from '../../context/AppContext';
+import { isProductActiveForCustomer } from '../../utils/pricing';
 
 export const Header: React.FC = () => {
   const {
@@ -43,16 +44,17 @@ export const Header: React.FC = () => {
   const [isPincodeModalOpen, setIsPincodeModalOpen] = useState(false);
   const [tempPincode, setTempPincode] = useState(deliveryPincode || '410501');
 
-  // Search filtered results for quick preview
+  // Search filtered results for quick preview (active products only)
   const searchResults =
     searchQuery.trim().length > 1
       ? products
           .filter(
             (p) =>
-              p.name.toLowerCase().includes(searchQuery.toLowerCase()) ||
-              p.brand.toLowerCase().includes(searchQuery.toLowerCase()) ||
-              p.categoryName.toLowerCase().includes(searchQuery.toLowerCase()) ||
-              p.subcategory.toLowerCase().includes(searchQuery.toLowerCase())
+              isProductActiveForCustomer(p) &&
+              (p.name.toLowerCase().includes(searchQuery.toLowerCase()) ||
+                p.brand.toLowerCase().includes(searchQuery.toLowerCase()) ||
+                p.categoryName.toLowerCase().includes(searchQuery.toLowerCase()) ||
+                p.subcategory.toLowerCase().includes(searchQuery.toLowerCase()))
           )
           .slice(0, 5)
       : [];
@@ -431,6 +433,18 @@ export const Header: React.FC = () => {
             <User className="w-5 h-5" />
             <span className="hidden sm:inline">{authUser ? authUser.displayName : 'Sign In'}</span>
           </button>
+
+          {/* Admin Panel Direct Link (when authenticated as admin) */}
+          {authUser?.isAdmin && (
+            <a
+              href="#/admin/dashboard"
+              className="hidden lg:flex items-center gap-1.5 px-3 py-2 rounded-lg bg-neutral-900 text-white font-bold text-xs hover:bg-[#FF6A00] transition-colors shadow-xs"
+              title="Open Admin Operations Dashboard"
+            >
+              <ShieldCheck className="w-3.5 h-3.5 text-[#FF6A00]" />
+              <span>Admin Panel</span>
+            </a>
+          )}
 
           {/* Cart Button */}
           <button

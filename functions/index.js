@@ -1,4 +1,5 @@
 const functions = require('firebase-functions');
+const { defineSecret } = require('firebase-functions/params');
 const admin = require('firebase-admin');
 const Razorpay = require('razorpay');
 const crypto = require('crypto');
@@ -7,11 +8,373 @@ const cors = require('cors')({ origin: true });
 admin.initializeApp();
 const db = admin.firestore();
 
+// Firebase Secret Manager Secret Definitions
+const shiprocketEmail = defineSecret('SHIPROCKET_EMAIL');
+const shiprocketPassword = defineSecret('SHIPROCKET_PASSWORD');
+const shiprocketWebhookSecret = defineSecret('SHIPROCKET_WEBHOOK_SECRET');
+
+// Function Builders with Bound Secret Manager Secrets
+const shiprocketWithSecrets = functions.runWith({
+  secrets: [shiprocketEmail, shiprocketPassword],
+  timeoutSeconds: 60,
+});
+
+const webhookWithSecret = functions.runWith({
+  secrets: [shiprocketWebhookSecret],
+  timeoutSeconds: 60,
+});
+
 // Fetch Razorpay credentials from Firebase Functions configuration or environment variables
 const RAZORPAY_KEY_ID = process.env.RAZORPAY_KEY_ID || functions.config().razorpay?.key_id;
 const RAZORPAY_KEY_SECRET = process.env.RAZORPAY_KEY_SECRET || functions.config().razorpay?.key_secret;
 
 const SHIPROCKET_API_BASE = 'https://apiv2.shiprocket.in/v1/external';
+const AUTHORIZED_ADMIN_EMAILS = ['atharvelectricals@gmail.com', 'atharvporade@gmail.com'];
+const RETURN_WINDOW_DAYS = 7;
+
+const isHexColorString = (val) => {
+  if (!val || typeof val !== 'string') return false;
+  const trimmed = val.trim();
+  return trimmed.startsWith('#') && /^#([0-9A-Fa-f]{3}|[0-9A-Fa-f]{6}|[0-9A-Fa-f]{8})$/.test(trimmed);
+};
+
+const isColorVariantServer = (v) =>
+  Boolean(
+    v &&
+      (v.type === 'color' ||
+        (v.name && v.name.toLowerCase().includes('color')) ||
+        (v.name && v.name.toLowerCase().includes('colour')) ||
+        v.colorCode ||
+        v.colorName)
+  );
+
+const getReadableColorNameServer = (v) => {
+  if (!v) return 'Standard Finish';
+  const cName = (v.colorName || '').trim();
+  const val = (v.value || '').trim();
+  if (cName && !isHexColorString(cName)) return cName;
+  if (val && !isHexColorString(val)) return val;
+  return 'Standard Finish';
+};
+
+/**
+ * Single Source of Truth Server Variant Pricing Engine
+ * Mirrors src/utils/pricing.ts strictly using trusted Firestore product documents.
+ */
+const calculateServerVariantPricing = (prodData, selectedVariants) => {
+  const basePrice = Math.max(0, Number(prodData.sellingPrice) || 0);
+  const variants = Array.isArray(prodData.variants) ? prodData.variants : [];
+  let selectedColor = null;
+  let selectedColorCode = null;
+  let variantImage = prodData.mainImage || '';
+  let variantSku = prodData.sku || '';
+  let variantWeight = Number(prodData.weight) > 0 ? Number(prodData.weight) : 0.5;
+  let variantLength = Number(prodData.length) > 0 ? Number(prodData.length) : 15;
+  let variantBreadth = Number(prodData.breadth) > 0 ? Number(prodData.breadth) : 15;
+  let variantHeight = Number(prodData.height) > 0 ? Number(prodData.height) : 10;
+
+  if (!selectedVariants || typeof selectedVariants !== 'object' || variants.length === 0) {
+    return {
+      unitPrice: basePrice,
+      selectedColor,
+      selectedColorCode,
+      variantImage,
+      variantSku,
+      variantWeight,
+      variantLength,
+      variantBreadth,
+      variantHeight,
+    };
+  }
+
+  const matchedVariants = [];
+  for (const [k, v] of Object.entries(selectedVariants)) {
+    const kLower = String(k).toLowerCase();
+    const vLower = String(v || '').toLowerCase().trim();
+    const found = variants.find((vr) => {
+      const vrName = String(vr.name || 'Color').toLowerCase();
+      const vrColor = getReadableColorNameServer(vr).toLowerCase();
+      const vrVal = String(vr.value || '').toLowerCase().trim();
+      const keyMatch = vrName === kLower || (kLower === 'color' && isColorVariantServer(vr));
+      const valMatch =
+        (vr.colorName && vr.colorName.toLowerCase().trim() === vLower) ||
+        (vrVal && vrVal === vLower) ||
+        (vrColor && vrColor === vLower);
+      return keyMatch && valMatch;
+    });
+    if (found) matchedVariants.push(found);
+  }
+
+  let resolvedPrice = basePrice;
+  let hasExplicitOverride = false;
+
+  for (const vr of matchedVariants) {
+    if (isColorVariantServer(vr)) {
+      selectedColor = getReadableColorNameServer(vr);
+      selectedColorCode = vr.colorCode || null;
+      if (vr.image) variantImage = vr.image;
+      if (vr.sku) variantSku = vr.sku;
+    }
+
+    if (Number(vr.weight) > 0) variantWeight = Number(vr.weight);
+    if (Number(vr.length) > 0) variantLength = Number(vr.length);
+    if (Number(vr.breadth) > 0) variantBreadth = Number(vr.breadth);
+    if (Number(vr.height) > 0) variantHeight = Number(vr.height);
+
+    const explicitPrice = Number(vr.price);
+    if (!isNaN(explicitPrice) && explicitPrice > 0) {
+      resolvedPrice = explicitPrice;
+      hasExplicitOverride = true;
+      continue;
+    }
+
+    const delta = Number(vr.priceDelta) || 0;
+    if (delta === 0) continue;
+
+    // Safeguard against legacy double-counting where full sellingPrice was stored in priceDelta
+    const isLegacyFullPriceInDelta =
+      basePrice > 0 && delta === basePrice && (isColorVariantServer(vr) || Boolean(vr.isDefault));
+
+    if (!isLegacyFullPriceInDelta) {
+      resolvedPrice += delta;
+    }
+  }
+
+  return {
+    unitPrice: Math.max(0, Math.round(hasExplicitOverride || resolvedPrice !== basePrice ? resolvedPrice : basePrice)),
+    selectedColor,
+    selectedColorCode,
+    variantImage,
+    variantSku,
+    variantWeight,
+    variantLength,
+    variantBreadth,
+    variantHeight,
+  };
+};
+
+/**
+ * Verifies Firebase Auth Bearer token from Authorization header.
+ */
+async function verifyFirebaseAuth(req) {
+  const authHeader = req.headers.authorization || req.headers.Authorization || '';
+  if (!authHeader || !authHeader.startsWith('Bearer ')) {
+    const err = new Error('Missing or invalid Authorization Bearer token');
+    err.status = 401;
+    throw err;
+  }
+  const idToken = authHeader.split('Bearer ')[1].trim();
+  const decoded = await admin.auth().verifyIdToken(idToken);
+  return decoded;
+}
+
+function isAdminDecodedToken(decoded) {
+  if (!decoded) return false;
+  if (decoded.admin === true || decoded.role === 'admin') return true;
+  if (decoded.email && AUTHORIZED_ADMIN_EMAILS.includes(decoded.email.toLowerCase().trim())) {
+    return true;
+  }
+  return false;
+}
+
+async function verifyAdminAuth(req) {
+  const decoded = await verifyFirebaseAuth(req);
+  if (!isAdminDecodedToken(decoded)) {
+    const err = new Error('Forbidden: Administrator privileges required');
+    err.status = 403;
+    throw err;
+  }
+  return decoded;
+}
+
+const INVALID_FCM_ERROR_CODES = new Set([
+  'messaging/registration-token-not-registered',
+  'messaging/invalid-registration-token',
+  'messaging/invalid-argument',
+]);
+
+function isOrderConfirmedAndPaidServer(orderData) {
+  if (!orderData || typeof orderData !== 'object') return false;
+  const status = String(orderData.status || '').trim();
+  const paymentStatus = String(orderData.paymentStatus || '').trim();
+  if (
+    status === 'Cancelled' ||
+    status === 'Failed' ||
+    paymentStatus === 'Failed' ||
+    paymentStatus === 'Pending' ||
+    paymentStatus === 'Refunded'
+  ) {
+    return false;
+  }
+  return paymentStatus === 'Paid' && ['Confirmed', 'Processing', 'Completed'].includes(status);
+}
+
+async function sendPushToAdminDevices(payloadData, options = {}) {
+  const tokensSnap = await db.collection('admin_fcm_tokens').where('isActive', '==', true).get();
+  if (tokensSnap.empty) {
+    return { sentCount: 0, failedCount: 0, cleanedCount: 0, totalTargets: 0 };
+  }
+
+  const tokenToRefs = new Map();
+  tokensSnap.docs.forEach((docSnap) => {
+    const data = docSnap.data() || {};
+    if (options.targetDeviceId && docSnap.id !== options.targetDeviceId && data.deviceId !== options.targetDeviceId) {
+      return;
+    }
+    const token = typeof data.token === 'string' ? data.token.trim() : '';
+    const email = String(data.adminEmail || '').toLowerCase().trim();
+    if (!token) return;
+    if (email && !AUTHORIZED_ADMIN_EMAILS.includes(email)) {
+      return;
+    }
+    if (!tokenToRefs.has(token)) {
+      tokenToRefs.set(token, []);
+    }
+    tokenToRefs.get(token).push(docSnap.ref);
+  });
+
+  const uniqueTokens = Array.from(tokenToRefs.keys());
+  if (uniqueTokens.length === 0) {
+    return { sentCount: 0, failedCount: 0, cleanedCount: 0, totalTargets: 0 };
+  }
+
+  let sentCount = 0;
+  let failedCount = 0;
+  let cleanedCount = 0;
+  const staleRefsToDelete = [];
+
+  for (let i = 0; i < uniqueTokens.length; i += 500) {
+    const chunk = uniqueTokens.slice(i, i + 500);
+    const multicastRes = await admin.messaging().sendEachForMulticast({
+      tokens: chunk,
+      data: payloadData,
+      webpush: {
+        headers: {
+          Urgency: 'high',
+          TTL: '86400',
+        },
+        fcmOptions: {
+          link: payloadData.clickUrl || '/admin/orders',
+        },
+      },
+    });
+
+    sentCount += multicastRes.successCount || 0;
+    failedCount += multicastRes.failureCount || 0;
+
+    (multicastRes.responses || []).forEach((resp, idx) => {
+      if (!resp.success) {
+        const failedToken = chunk[idx];
+        const errCode = resp.error?.code || '';
+        if (INVALID_FCM_ERROR_CODES.has(errCode)) {
+          const refs = tokenToRefs.get(failedToken) || [];
+          refs.forEach((ref) => staleRefsToDelete.push(ref));
+        }
+      }
+    });
+  }
+
+  if (staleRefsToDelete.length > 0) {
+    const batch = db.batch();
+    staleRefsToDelete.forEach((ref) => batch.delete(ref));
+    await batch.commit();
+    cleanedCount = staleRefsToDelete.length;
+  }
+
+  return {
+    sentCount,
+    failedCount,
+    cleanedCount,
+    totalTargets: uniqueTokens.length,
+  };
+}
+
+async function dispatchConfirmedOrderNotifications(orderId, orderData, source = 'backend') {
+  if (!orderId || !isOrderConfirmedAndPaidServer(orderData)) {
+    return { skipped: true, reason: 'not_confirmed_paid' };
+  }
+
+  const orderNumber = String(orderData.orderNumber || orderId);
+  const amount = Math.max(0, Number(orderData.totalAmount || 0));
+  const amountFormatted = amount.toLocaleString('en-IN');
+  const orderTimestamp =
+    typeof orderData.createdAt === 'string' && orderData.createdAt
+      ? orderData.createdAt
+      : new Date().toISOString();
+
+  const eventRef = db.collection('order_notification_events').doc(String(orderId));
+  const notifRef = db.collection('notifications').doc(`order_confirmed_${orderId}`);
+
+  // Atomic idempotency claim prevents duplicate alerts from webhook+verify races or Cloud Function retries
+  const claimed = await db.runTransaction(async (tx) => {
+    const evSnap = await tx.get(eventRef);
+    if (evSnap.exists) return false;
+
+    tx.set(eventRef, {
+      orderId: String(orderId),
+      orderNumber,
+      amount,
+      orderTimestamp,
+      source,
+      status: 'dispatching',
+      claimedAt: admin.firestore.FieldValue.serverTimestamp(),
+    });
+
+    tx.set(notifRef, {
+      id: `order_confirmed_${orderId}`,
+      type: 'payment_success',
+      title: 'New Order Received!',
+      description: `Order #${orderNumber} – ₹${amountFormatted}`,
+      timestamp: orderTimestamp,
+      relatedId: String(orderId),
+      relatedType: 'order',
+      orderNumber,
+      amount,
+      read: false,
+      source,
+      createdAt: admin.firestore.FieldValue.serverTimestamp(),
+    });
+
+    return true;
+  });
+
+  if (!claimed) {
+    return { skipped: true, reason: 'already_dispatched' };
+  }
+
+  const pushPayload = {
+    title: 'New Order Received!',
+    body: `Order #${orderNumber} – ₹${amountFormatted}`,
+    orderId: String(orderId),
+    orderNumber,
+    amount: String(amount),
+    amountFormatted: `₹${amountFormatted}`,
+    timestamp: orderTimestamp,
+    clickUrl: `/admin/orders?orderId=${encodeURIComponent(String(orderId))}`,
+    tag: `ae-order-${orderId}`,
+    icon: '/assets/images/hero_fan_bldc_1790620359971.webp',
+    badge: '/assets/images/hero_fan_bldc_1790620359971.webp',
+  };
+
+  let pushSummary = { sentCount: 0, failedCount: 0, cleanedCount: 0, totalTargets: 0 };
+  try {
+    pushSummary = await sendPushToAdminDevices(pushPayload);
+    await eventRef.update({
+      status: 'dispatched',
+      ...pushSummary,
+      dispatchedAt: admin.firestore.FieldValue.serverTimestamp(),
+    });
+  } catch (pushErr) {
+    console.warn(`FCM push delivery note for order ${orderId}:`, pushErr.message);
+    await eventRef.update({
+      status: 'inapp_only_push_error',
+      pushError: pushErr.message || 'FCM dispatch error',
+      dispatchedAt: admin.firestore.FieldValue.serverTimestamp(),
+    }).catch(() => undefined);
+  }
+
+  return { skipped: false, ...pushSummary };
+}
 
 /**
  * =========================================================================
@@ -150,6 +513,16 @@ exports.verifyRazorpayPayment = functions.https.onRequest((req, res) => {
             }
             await batch.commit();
           }
+
+          try {
+            await dispatchConfirmedOrderNotifications(
+              orderId,
+              { ...orderData, id: orderId, paymentStatus: 'Paid', status: 'Confirmed' },
+              'verifyRazorpayPayment'
+            );
+          } catch (notifErr) {
+            console.warn(`Order notification note for ${orderId}:`, notifErr.message);
+          }
         }
       }
 
@@ -200,7 +573,7 @@ const getCashfreeConfig = async () => {
   return { clientId, clientSecret, webhookSecret, env, baseUrl };
 };
 
-exports.createCashfreeOrder = functions.https.onRequest((req, res) => {
+exports.createCashfreeOrder = shiprocketWithSecrets.https.onRequest((req, res) => {
   cors(req, res, async () => {
     if (req.method !== 'POST') {
       return res.status(405).json({ error: 'Method Not Allowed' });
@@ -235,8 +608,9 @@ exports.createCashfreeOrder = functions.https.onRequest((req, res) => {
         }
 
         const prodData = prodDoc.data();
-        if (prodData.isActive === false || prodData.status === 'draft') {
-          return res.status(400).json({ error: `Product "${prodData.name}" is currently inactive.` });
+        const stLower = String(prodData.status || '').toLowerCase();
+        if (stLower === 'inactive' || stLower === 'draft' || (prodData.isActive === false && stLower !== 'out_of_stock')) {
+          return res.status(400).json({ error: `Product "${prodData.name}" is currently inactive or unavailable.` });
         }
 
         if (Number(prodData.stock || 0) < qty) {
@@ -245,31 +619,53 @@ exports.createCashfreeOrder = functions.https.onRequest((req, res) => {
           });
         }
 
-        const unitPrice = Number(prodData.sellingPrice);
+        const {
+          unitPrice,
+          selectedColor,
+          selectedColorCode,
+          variantImage,
+          variantSku,
+          variantWeight,
+          variantLength,
+          variantBreadth,
+          variantHeight,
+        } = calculateServerVariantPricing(prodData, item.selectedVariants);
+
         if (isNaN(unitPrice) || unitPrice < 0) {
           return res.status(400).json({ error: `Invalid pricing recorded for product "${prodData.name}".` });
         }
 
         subtotal += unitPrice * qty;
+        const resolvedPkgWeight =
+          prodData.packagingWeight !== undefined && prodData.packagingWeight !== null && Number(prodData.packagingWeight) >= 0
+            ? Number(prodData.packagingWeight)
+            : 0.05;
         verifiedItems.push({
           id: prodId,
           productId: prodId,
           product: {
             id: prodId,
             name: prodData.name,
-            sku: prodData.sku || '',
+            sku: variantSku || prodData.sku || '',
             sellingPrice: unitPrice,
             mrp: Number(prodData.mrp) || unitPrice,
-            mainImage: prodData.mainImage || '',
+            mainImage: variantImage || prodData.mainImage || '',
             brand: prodData.brand || 'ATHARV',
             categoryId: prodData.categoryId || 'general',
-            weight: Number(prodData.weight) || 0.5,
-            length: Number(prodData.length) || 15,
-            breadth: Number(prodData.breadth) || 15,
-            height: Number(prodData.height) || 10,
-            packagingWeight: Number(prodData.packagingWeight) || 0.05,
+            weight: variantWeight,
+            length: variantLength,
+            breadth: variantBreadth,
+            height: variantHeight,
+            packagingWeight: resolvedPkgWeight,
+            freeDelivery: Boolean(prodData.freeDelivery || prodData.isFreeDelivery),
+            isFreeDelivery: Boolean(prodData.freeDelivery || prodData.isFreeDelivery),
           },
           selectedVariants: item.selectedVariants || {},
+          selectedColor,
+          selectedColorCode,
+          variantImage: variantImage || prodData.mainImage || '',
+          variantSku: variantSku || prodData.sku || '',
+          variantWeight,
           quantity: qty,
           unitPrice,
         });
@@ -322,8 +718,9 @@ exports.createCashfreeOrder = functions.https.onRequest((req, res) => {
       }
 
       const finalPackageHeight = Math.max(10, Math.ceil(totalRawHeight * 0.75));
-      const volumetricWeight = Number(((maxLength * maxBreadth * finalPackageHeight) / 5000).toFixed(2));
-      const packageWeight = Number(Math.max(0.5, totalDeadWeight, volumetricWeight).toFixed(2));
+      const volumetricWeight = Number(((maxLength * maxBreadth * finalPackageHeight) / 5000).toFixed(3));
+      const exactDeadWeight = Number(totalDeadWeight.toFixed(3));
+      const packageWeight = Number(Math.max(0.5, exactDeadWeight, volumetricWeight).toFixed(3));
       const packageDimensions = {
         length: maxLength,
         breadth: maxBreadth,
@@ -354,7 +751,10 @@ exports.createCashfreeOrder = functions.https.onRequest((req, res) => {
       }
 
       const deliveryPincode = (deliveryAddress.pincode || '410501').toString().trim();
-      const isFreeShipping = subtotal >= freeShippingThreshold;
+      const hasFreeDeliveryItem = verifiedItems.some(
+        (it) => it.product?.freeDelivery || it.product?.isFreeDelivery
+      );
+      const isFreeShipping = subtotal >= freeShippingThreshold || hasFreeDeliveryItem;
 
       const isMaharashtra = deliveryPincode.startsWith('4');
       const isMetro = ['1100', '4000', '5600', '6000', '7000', '5000'].some((prefix) =>
@@ -557,7 +957,7 @@ exports.createCashfreeOrder = functions.https.onRequest((req, res) => {
   });
 });
 
-exports.verifyCashfreePayment = functions.https.onRequest((req, res) => {
+exports.verifyCashfreePayment = shiprocketWithSecrets.https.onRequest((req, res) => {
   cors(req, res, async () => {
     if (req.method !== 'POST') {
       return res.status(405).json({ error: 'Method Not Allowed' });
@@ -631,6 +1031,7 @@ exports.verifyCashfreePayment = functions.https.onRequest((req, res) => {
       }
 
       if (isPaid) {
+        const lowStockAlerts = [];
         let confirmedOrderData = null;
         await db.runTransaction(async (transaction) => {
           const currentOrder = await transaction.get(orderRef);
@@ -644,14 +1045,23 @@ exports.verifyCashfreePayment = functions.https.onRequest((req, res) => {
             const prodRef = db.collection('products').doc(item.productId);
             const prodSnap = await transaction.get(prodRef);
             if (prodSnap.exists) {
-              const currentStock = Number(prodSnap.data().stock || 0);
+              const prodMeta = prodSnap.data();
+              const currentStock = Number(prodMeta.stock || 0);
               const newStock = Math.max(0, currentStock - (Number(item.quantity) || 1));
+              const lowThreshold = Number(prodMeta.lowStockThreshold || 3);
               transaction.update(prodRef, {
                 stock: newStock,
                 status: newStock === 0 ? 'out_of_stock' : 'active',
                 isActive: newStock > 0,
                 updatedAt: admin.firestore.FieldValue.serverTimestamp(),
               });
+              if (newStock <= lowThreshold) {
+                lowStockAlerts.push({
+                  productId: item.productId,
+                  name: prodMeta.name || item.productId,
+                  newStock,
+                });
+              }
             }
           }
 
@@ -706,6 +1116,28 @@ exports.verifyCashfreePayment = functions.https.onRequest((req, res) => {
           }, { merge: true });
         });
 
+        // Dispatch idempotent Admin notifications (In-App + FCM Web Push) only after verified payment
+        try {
+          await dispatchConfirmedOrderNotifications(orderId, confirmedOrderData, 'verifyCashfreePayment');
+          for (const stockAlert of lowStockAlerts) {
+            const alertId = `stock_alert_${stockAlert.productId}_${stockAlert.newStock}_${orderId}`;
+            await db.collection('notifications').doc(alertId).set({
+              id: alertId,
+              type: stockAlert.newStock === 0 ? 'out_of_stock' : 'low_stock',
+              title: stockAlert.newStock === 0 ? `Out of Stock: ${stockAlert.name}` : `Low Stock Alert: ${stockAlert.name}`,
+              description: stockAlert.newStock === 0
+                ? `${stockAlert.name} reached 0 stock after Order #${orderId}.`
+                : `${stockAlert.name} now has ${stockAlert.newStock} unit(s) left after Order #${orderId}.`,
+              timestamp: new Date().toISOString(),
+              relatedId: stockAlert.productId,
+              relatedType: 'product',
+              read: false,
+            });
+          }
+        } catch (notifErr) {
+          console.warn(`Order notification note for ${orderId}:`, notifErr.message);
+        }
+
         // Trigger automated Shiprocket shipment booking if enabled in settings
         try {
           const settingsSnap = await db.collection('settings').doc('store').get();
@@ -749,7 +1181,7 @@ exports.verifyCashfreePayment = functions.https.onRequest((req, res) => {
   });
 });
 
-exports.cashfreeWebhook = functions.https.onRequest((req, res) => {
+exports.cashfreeWebhook = shiprocketWithSecrets.https.onRequest((req, res) => {
   cors(req, res, async () => {
     try {
       const signature = req.headers['x-webhook-signature'];
@@ -778,10 +1210,12 @@ exports.cashfreeWebhook = functions.https.onRequest((req, res) => {
       if (orderId && paymentStatus === 'SUCCESS') {
         const orderRef = db.collection('orders').doc(orderId);
         const reqRef = db.collection('checkout_requests').doc(orderId);
+        let webhookConfirmedOrder = null;
 
         await db.runTransaction(async (transaction) => {
           const ord = await transaction.get(orderRef);
           if (ord.exists && ord.data().paymentStatus === 'Paid') {
+            webhookConfirmedOrder = ord.data();
             return;
           }
 
@@ -831,6 +1265,7 @@ exports.cashfreeWebhook = functions.https.onRequest((req, res) => {
             updatedAt: admin.firestore.FieldValue.serverTimestamp(),
           };
 
+          webhookConfirmedOrder = confirmedOrder;
           transaction.set(orderRef, confirmedOrder);
 
           transaction.update(reqRef, {
@@ -852,6 +1287,98 @@ exports.cashfreeWebhook = functions.https.onRequest((req, res) => {
             updatedAt: admin.firestore.FieldValue.serverTimestamp(),
           }, { merge: true });
         });
+
+        // Dispatch idempotent Admin notifications (In-App + FCM Web Push) only after verified payment
+        if (webhookConfirmedOrder) {
+          try {
+            await dispatchConfirmedOrderNotifications(orderId, webhookConfirmedOrder, 'cashfreeWebhook');
+          } catch (notifErr) {
+            console.warn(`Webhook notification note for ${orderId}:`, notifErr.message);
+          }
+        }
+
+        // Trigger automated Shiprocket shipment booking if enabled in settings
+        try {
+          const settingsSnap = await db.collection('settings').doc('store').get();
+          const autoShip = settingsSnap.exists ? settingsSnap.data().autoGenerateShipment !== false : true;
+          if (autoShip) {
+            const orderDoc = await orderRef.get();
+            if (orderDoc.exists) {
+              await createShiprocketShipmentHelper(orderId, orderDoc.data());
+            }
+          }
+        } catch (shipErr) {
+          console.warn(`Shipment auto-creation deferred for webhook order ${orderId}:`, shipErr.message);
+        }
+      } else if (event.type === 'REFUND_STATUS_WEBHOOK' && event.data?.refund) {
+        const refundPayload = event.data.refund;
+        const refOrderId = refundPayload.order_id;
+        const cfRefundId = refundPayload.cf_refund_id;
+        const refundId = refundPayload.refund_id;
+        const cfRefundStatus = String(refundPayload.refund_status || '').toUpperCase();
+
+        if (refOrderId) {
+          const orderRef = db.collection('orders').doc(refOrderId);
+          const orderSnap = await orderRef.get();
+          const nowIso = new Date().toISOString();
+
+          let mappedOrderStatus = 'Refund Processing';
+          let mappedPaymentStatus = 'Paid';
+          let refundDetailsStatus = 'Processing';
+
+          if (cfRefundStatus === 'SUCCESS') {
+            mappedOrderStatus = 'Refund Completed';
+            mappedPaymentStatus = 'Refunded';
+            refundDetailsStatus = 'Completed';
+          } else if (cfRefundStatus === 'CANCELLED' || cfRefundStatus === 'FAILED') {
+            mappedOrderStatus = 'Refund Failed';
+            refundDetailsStatus = 'Failed';
+          }
+
+          const orderPatch = {
+            refundStatus: mappedOrderStatus,
+            'refundDetails.status': refundDetailsStatus,
+            'refundDetails.cfRefundId': cfRefundId || null,
+            'refundDetails.lastVerifiedAt': nowIso,
+            updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+          };
+          if (cfRefundStatus === 'SUCCESS') {
+            orderPatch.paymentStatus = 'Refunded';
+            orderPatch['refundDetails.completedAt'] = nowIso;
+          }
+          if (orderSnap.exists) {
+            const ord = orderSnap.data();
+            if (ord.cancellationStatus && ord.cancellationStatus !== 'None') {
+              orderPatch.cancellationStatus = mappedOrderStatus;
+            }
+            if (ord.returnStatus && ord.returnStatus !== 'None') {
+              orderPatch.returnStatus = mappedOrderStatus;
+            }
+            await orderRef.update(orderPatch);
+          }
+
+          await db.collection('payments').doc(refOrderId).set({
+            status: cfRefundStatus === 'SUCCESS' ? 'Refunded' : mappedPaymentStatus,
+            refundStatus: cfRefundStatus,
+            refundId: refundId || null,
+            cfRefundId: cfRefundId || null,
+            updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+          }, { merge: true });
+
+          if (cfRefundStatus === 'SUCCESS' || cfRefundStatus === 'FAILED' || cfRefundStatus === 'CANCELLED') {
+            const refundNotifId = `refund_status_${refOrderId}_${cfRefundStatus}`;
+            await db.collection('notifications').doc(refundNotifId).set({
+              id: refundNotifId,
+              type: cfRefundStatus === 'SUCCESS' ? 'refund_requested' : 'payment_failed',
+              title: `${mappedOrderStatus} · #${refOrderId}`,
+              description: `Cashfree refund (${refundId || cfRefundId || refOrderId}) updated to ${mappedOrderStatus}.`,
+              timestamp: nowIso,
+              relatedId: refOrderId,
+              relatedType: 'order',
+              read: false,
+            }, { merge: true });
+          }
+        }
       } else if (orderId && (paymentStatus === 'FAILED' || paymentStatus === 'USER_DROPPED' || paymentStatus === 'CANCELLED')) {
         const reqRef = db.collection('checkout_requests').doc(orderId);
         await reqRef.set({
@@ -926,7 +1453,7 @@ exports.cashfreeOrderStatus = functions.https.onRequest((req, res) => {
 
 /**
  * POST /api/cashfree/refund
- * Process payment refund via Cashfree Payment Gateway
+ * Process payment refund via Cashfree Payment Gateway (Admin-only, Verified & Idempotent)
  */
 exports.cashfreeRefund = functions.https.onRequest((req, res) => {
   cors(req, res, async () => {
@@ -935,7 +1462,8 @@ exports.cashfreeRefund = functions.https.onRequest((req, res) => {
     }
 
     try {
-      const { orderId, refundAmount, refundNote } = req.body;
+      const adminUser = await verifyAdminAuth(req);
+      const { orderId, refundAmount, refundNote, dryRun } = req.body;
       if (!orderId) {
         return res.status(400).json({ error: 'orderId is required' });
       }
@@ -947,12 +1475,54 @@ exports.cashfreeRefund = functions.https.onRequest((req, res) => {
       }
 
       const orderData = orderDoc.data();
-      const amount = Number(refundAmount) || orderData.totalAmount;
-      const refundId = `ref_${Date.now()}`;
 
-      const { clientId, clientSecret, baseUrl } = await getCashfreeConfig();
-      if (clientId && clientSecret) {
-        try {
+      // Pre-refund validation rules
+      if (orderData.paymentStatus === 'Refunded' || orderData.refundDetails?.status === 'Completed') {
+        return res.status(409).json({
+          error: 'Refund has already been completed for this order. Duplicate refund blocked.',
+        });
+      }
+      if (orderData.refundDetails?.status === 'Initiated' || orderData.refundDetails?.status === 'Processing') {
+        return res.status(409).json({
+          error: `Refund ${orderData.refundDetails?.refundId || ''} is already ${orderData.refundDetails.status}. Use Verify Refund Status instead of submitting a duplicate refund.`,
+        });
+      }
+      if (orderData.paymentStatus !== 'Paid') {
+        return res.status(400).json({
+          error: `Cannot initiate Cashfree refund for an order with paymentStatus "${orderData.paymentStatus}". Only Paid orders can be refunded via gateway.`,
+        });
+      }
+
+      const hasApprovedCancellation = ['Cancellation Approved', 'Cancelled', 'Refund Pending', 'Refund Failed'].includes(orderData.cancellationStatus || '');
+      const hasApprovedReturn = ['Return Approved', 'Return Received', 'Inspection Pending', 'Product Received / Inspection Pending', 'Refund Approved', 'Refund Failed'].includes(orderData.returnStatus || '');
+      if (!hasApprovedCancellation && !hasApprovedReturn && orderData.status !== 'Cancelled') {
+        return res.status(400).json({
+          error: 'Refunds can only be initiated after the cancellation or return request is approved.',
+        });
+      }
+
+      const amount = Number(refundAmount) || Number(orderData.totalAmount);
+      if (isNaN(amount) || amount <= 0 || amount > Number(orderData.totalAmount)) {
+        return res.status(400).json({
+          error: `Invalid refund amount ₹${amount}. Must be > 0 and <= ₹${orderData.totalAmount}.`,
+        });
+      }
+
+      const refundId = `ref_${Date.now()}_${Math.floor(100 + Math.random() * 900)}`;
+      const nowIso = new Date().toISOString();
+      const { clientId, clientSecret, env, baseUrl } = await getCashfreeConfig();
+
+      let gatewayStatus = 'PENDING';
+      let cfRefundId = null;
+      let gatewayResponse = null;
+
+      if (dryRun || env === 'sandbox' || !clientId || !clientSecret || clientId === 'YOUR_CASHFREE_CLIENT_ID') {
+        // Safe Sandbox / Dry-Run Simulation (never touches real funds)
+        if (dryRun) {
+          gatewayStatus = 'PENDING';
+          cfRefundId = `cf_ref_sim_${Date.now()}`;
+          gatewayResponse = { simulated: true, mode: 'sandbox', refund_status: 'PENDING' };
+        } else if (clientId && clientSecret && env === 'sandbox') {
           const cfRes = await fetch(`${baseUrl}/orders/${orderId}/refunds`, {
             method: 'POST',
             headers: {
@@ -964,47 +1534,1144 @@ exports.cashfreeRefund = functions.https.onRequest((req, res) => {
             body: JSON.stringify({
               refund_id: refundId,
               refund_amount: amount,
-              refund_note: refundNote || 'Admin initiated refund from Atharv Electrical portal',
+              refund_note: refundNote || 'Admin approved refund from Atharv Electrical portal',
+              refund_speed: 'STANDARD',
             }),
           });
-
-          const cfRefund = await cfRes.json();
-          if (!cfRes.ok && cfRes.status !== 404) {
-            console.error('Cashfree refund response error:', cfRefund);
+          gatewayResponse = await cfRes.json();
+          if (!cfRes.ok) {
+            await orderRef.update({
+              'refundDetails.status': 'Failed',
+              'refundDetails.errorMessage': gatewayResponse.message || 'Cashfree sandbox refund rejected',
+              refundStatus: 'Refund Failed',
+              updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+            });
+            return res.status(cfRes.status || 400).json({
+              success: false,
+              error: gatewayResponse.message || 'Cashfree Sandbox Refund API failed',
+              details: gatewayResponse,
+            });
           }
-        } catch (cfErr) {
-          console.warn('Cashfree online refund note:', cfErr.message);
+          gatewayStatus = String(gatewayResponse.refund_status || 'PENDING').toUpperCase();
+          cfRefundId = gatewayResponse.cf_refund_id || null;
+        } else {
+          gatewayStatus = 'PENDING';
+          cfRefundId = `cf_ref_local_${Date.now()}`;
+          gatewayResponse = { localSandbox: true, refund_status: 'PENDING' };
         }
+      } else {
+        // Production Cashfree Refund API v2023-08-01
+        const cfRes = await fetch(`${baseUrl}/orders/${orderId}/refunds`, {
+          method: 'POST',
+          headers: {
+            'x-client-id': clientId,
+            'x-client-secret': clientSecret,
+            'x-api-version': '2023-08-01',
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({
+            refund_id: refundId,
+            refund_amount: amount,
+            refund_note: refundNote || 'Admin approved refund from Atharv Electrical portal',
+            refund_speed: 'STANDARD',
+          }),
+        });
+
+        gatewayResponse = await cfRes.json();
+        if (!cfRes.ok) {
+          console.error('Cashfree refund response error:', gatewayResponse);
+          await orderRef.update({
+            'refundDetails.status': 'Failed',
+            'refundDetails.errorMessage': gatewayResponse.message || 'Cashfree refund API error',
+            'refundDetails.lastVerifiedAt': nowIso,
+            refundStatus: 'Refund Failed',
+            ...(orderData.cancellationStatus && orderData.cancellationStatus !== 'None' ? { cancellationStatus: 'Refund Failed' } : {}),
+            ...(orderData.returnStatus && orderData.returnStatus !== 'None' ? { returnStatus: 'Refund Failed' } : {}),
+            updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+          });
+          return res.status(cfRes.status || 502).json({
+            success: false,
+            error: gatewayResponse.message || 'Cashfree Refund API rejected request',
+            details: gatewayResponse,
+          });
+        }
+        gatewayStatus = String(gatewayResponse.refund_status || 'PENDING').toUpperCase();
+        cfRefundId = gatewayResponse.cf_refund_id || null;
       }
 
-      await orderRef.update({
-        paymentStatus: 'Refunded',
-        status: 'Cancelled',
-        refundId,
-        refundAmount: amount,
-        refundNote: refundNote || 'Admin initiated refund',
-        refundedAt: new Date().toISOString(),
-        updatedAt: admin.firestore.FieldValue.serverTimestamp(),
-      });
+      // IMPORTANT: Never claim Refund Completed merely because submission succeeded if gateway says PENDING/ONHOLD
+      const isCompleted = gatewayStatus === 'SUCCESS';
+      const mappedStatusLabel = isCompleted ? 'Refund Completed' : 'Refund Processing';
+      const refundDetailStatus = isCompleted ? 'Completed' : 'Processing';
 
-      // Update payment record as well
-      await db.collection('payments').doc(orderId).set({
-        refundStatus: 'SUCCESS',
+      const refundDetails = {
+        refundId,
+        cfRefundId,
+        amount,
+        status: refundDetailStatus,
+        method: orderData.paymentMethod || 'Cashfree',
+        paymentReference: orderData.cashfreePaymentId || orderData.cashfreeOrderId || orderId,
+        initiatedAt: nowIso,
+        ...(isCompleted ? { completedAt: nowIso } : {}),
+        initiatedBy: adminUser.email || adminUser.uid,
+        reason: refundNote || 'Admin approved refund',
+        lastVerifiedAt: nowIso,
+        gatewayResponse,
+      };
+
+      const orderUpdate = {
         refundId,
         refundAmount: amount,
+        refundStatus: mappedStatusLabel,
+        refundReason: refundNote || 'Admin initiated refund',
+        refundDetails,
+        activities: admin.firestore.FieldValue.arrayUnion({
+          id: `act_${Date.now()}`,
+          orderId,
+          actorId: adminUser.uid,
+          actorName: adminUser.name || 'Admin',
+          actorEmail: adminUser.email || '',
+          actorRole: 'admin',
+          action: isCompleted ? 'Refund Completed' : 'Refund Initiated',
+          description: `Cashfree refund ₹${amount} (${refundId}) status: ${mappedStatusLabel}. Expected credit within 7 working days.`,
+          timestamp: nowIso,
+        }),
+        updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+      };
+
+      if (isCompleted) {
+        orderUpdate.paymentStatus = 'Refunded';
+      }
+      if (orderData.cancellationStatus && orderData.cancellationStatus !== 'None') {
+        orderUpdate.cancellationStatus = mappedStatusLabel;
+      }
+      if (orderData.returnStatus && orderData.returnStatus !== 'None') {
+        orderUpdate.returnStatus = mappedStatusLabel;
+      }
+
+      await orderRef.update(orderUpdate);
+
+      // Update payment record accurately
+      await db.collection('payments').doc(orderId).set({
+        status: isCompleted ? 'Refunded' : orderData.paymentStatus,
+        refundStatus: gatewayStatus,
+        refundId,
+        cfRefundId,
+        refundAmount: amount,
+        refundReason: refundNote || 'Admin initiated refund',
         updatedAt: admin.firestore.FieldValue.serverTimestamp(),
       }, { merge: true });
+
+      // Sync cancellation_return_requests collection if present
+      const reqSnap = await db.collection('cancellation_return_requests').where('orderId', '==', orderId).get();
+      if (!reqSnap.empty) {
+        const b = db.batch();
+        reqSnap.docs.forEach((d) => {
+          b.update(d.ref, {
+            refundStatus: mappedStatusLabel,
+            refundId,
+            cfRefundId,
+            refundAmount: amount,
+            status: mappedStatusLabel,
+            updatedAt: nowIso,
+          });
+        });
+        await b.commit();
+      }
 
       return res.status(200).json({
         success: true,
         orderId,
         refundId,
+        cfRefundId,
         refundAmount: amount,
-        message: 'Refund recorded and processed successfully',
+        gatewayStatus,
+        refundStatus: mappedStatusLabel,
+        message: isCompleted
+          ? `Refund ₹${amount} completed via Cashfree.`
+          : `Refund ₹${amount} initiated (Status: ${mappedStatusLabel}). Verify status for final bank settlement.`,
       });
     } catch (err) {
       console.error('Error processing refund:', err);
-      return res.status(500).json({ error: err.message || 'Refund processing failed' });
+      return res.status(err.status || 500).json({ error: err.message || 'Refund processing failed' });
+    }
+  });
+});
+
+/**
+ * POST /api/cashfree/refund-status
+ * Verifies actual Cashfree Refund Status from Cashfree PG backend and syncs Firestore
+ */
+exports.cashfreeRefundStatus = functions.https.onRequest((req, res) => {
+  cors(req, res, async () => {
+    try {
+      const user = await verifyFirebaseAuth(req);
+      const orderId = (req.body?.orderId || req.query?.order_id || '').toString().trim();
+      const refundId = (req.body?.refundId || req.query?.refund_id || '').toString().trim();
+
+      if (!orderId) {
+        return res.status(400).json({ error: 'orderId is required' });
+      }
+
+      const orderRef = db.collection('orders').doc(orderId);
+      const orderDoc = await orderRef.get();
+      if (!orderDoc.exists) {
+        return res.status(404).json({ error: `Order "${orderId}" not found` });
+      }
+      const orderData = orderDoc.data();
+
+      const isOwner =
+        orderData.userId === user.uid ||
+        (orderData.customerEmail && user.email && orderData.customerEmail.toLowerCase() === user.email.toLowerCase());
+      if (!isAdminDecodedToken(user) && !isOwner) {
+        return res.status(403).json({ error: 'Forbidden: Not authorized to verify this order refund' });
+      }
+
+      const targetRefundId = refundId || orderData.refundId || orderData.refundDetails?.refundId;
+      if (!targetRefundId) {
+        return res.status(400).json({ error: 'No refund ID recorded for this order yet.' });
+      }
+
+      const { clientId, clientSecret, env, baseUrl } = await getCashfreeConfig();
+      const nowIso = new Date().toISOString();
+
+      let gatewayStatus = orderData.refundDetails?.status === 'Completed' ? 'SUCCESS' : 'PENDING';
+      let gatewayResp = null;
+
+      if (clientId && clientSecret && clientId !== 'YOUR_CASHFREE_CLIENT_ID' && !targetRefundId.startsWith('cf_ref_sim_') && !String(orderData.refundDetails?.cfRefundId || '').startsWith('cf_ref_sim_')) {
+        const cfRes = await fetch(`${baseUrl}/orders/${orderId}/refunds/${targetRefundId}`, {
+          method: 'GET',
+          headers: {
+            'x-client-id': clientId,
+            'x-client-secret': clientSecret,
+            'x-api-version': '2023-08-01',
+          },
+        });
+        gatewayResp = await cfRes.json();
+        if (cfRes.ok && gatewayResp.refund_status) {
+          gatewayStatus = String(gatewayResp.refund_status).toUpperCase();
+        }
+      } else {
+        // In sandbox simulation, explicit confirmComplete flag can be tested cleanly
+        if (req.body?.simulateOutcome === 'SUCCESS') gatewayStatus = 'SUCCESS';
+        else if (req.body?.simulateOutcome === 'FAILED') gatewayStatus = 'CANCELLED';
+      }
+
+      let mappedStatusLabel = 'Refund Processing';
+      let detailStatus = 'Processing';
+      const updates = {
+        'refundDetails.lastVerifiedAt': nowIso,
+        updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+      };
+
+      if (gatewayStatus === 'SUCCESS') {
+        mappedStatusLabel = 'Refund Completed';
+        detailStatus = 'Completed';
+        updates.paymentStatus = 'Refunded';
+        updates['refundDetails.completedAt'] = nowIso;
+      } else if (gatewayStatus === 'CANCELLED' || gatewayStatus === 'FAILED') {
+        mappedStatusLabel = 'Refund Failed';
+        detailStatus = 'Failed';
+        updates['refundDetails.errorMessage'] = gatewayResp?.status_description || 'Refund failed at payment gateway';
+      }
+
+      updates.refundStatus = mappedStatusLabel;
+      updates['refundDetails.status'] = detailStatus;
+      if (orderData.cancellationStatus && orderData.cancellationStatus !== 'None') {
+        updates.cancellationStatus = mappedStatusLabel;
+      }
+      if (orderData.returnStatus && orderData.returnStatus !== 'None') {
+        updates.returnStatus = mappedStatusLabel;
+      }
+
+      await orderRef.update(updates);
+
+      const reqSnap = await db.collection('cancellation_return_requests').where('orderId', '==', orderId).get();
+      if (!reqSnap.empty) {
+        const b = db.batch();
+        reqSnap.docs.forEach((d) => b.update(d.ref, { refundStatus: mappedStatusLabel, status: mappedStatusLabel, updatedAt: nowIso }));
+        await b.commit();
+      }
+
+      return res.status(200).json({
+        success: true,
+        orderId,
+        refundId: targetRefundId,
+        gatewayStatus,
+        refundStatus: mappedStatusLabel,
+        environment: env,
+      });
+    } catch (err) {
+      return res.status(err.status || 500).json({ error: err.message || 'Refund verification failed' });
+    }
+  });
+});
+
+/**
+ * POST /api/orders/request-cancellation
+ * Authenticated Customer Endpoint for Order Cancellation with Shipment & Payment Validation
+ */
+exports.requestOrderCancellation = shiprocketWithSecrets.https.onRequest((req, res) => {
+  cors(req, res, async () => {
+    if (req.method !== 'POST') {
+      return res.status(405).json({ error: 'Method Not Allowed' });
+    }
+
+    try {
+      const user = await verifyFirebaseAuth(req);
+      const { orderId, reason, comments } = req.body;
+
+      if (!orderId || !reason || !String(reason).trim()) {
+        return res.status(400).json({ error: 'orderId and cancellation reason are required' });
+      }
+
+      const orderRef = db.collection('orders').doc(orderId);
+      const orderSnap = await orderRef.get();
+      if (!orderSnap.exists) {
+        return res.status(404).json({ error: 'Order not found' });
+      }
+      const orderData = orderSnap.data();
+
+      // Strictly enforce customer ownership (admins may also invoke)
+      const isOwner =
+        orderData.userId === user.uid ||
+        (orderData.customerEmail && user.email && orderData.customerEmail.toLowerCase() === user.email.toLowerCase());
+      if (!isOwner && !isAdminDecodedToken(user)) {
+        return res.status(403).json({ error: 'Forbidden: You cannot cancel another customer order' });
+      }
+
+      // Duplicate cancellation guard
+      if (
+        orderData.status === 'Cancelled' ||
+        ['Cancellation Requested', 'Cancellation Approved', 'Cancelled', 'Refund Pending', 'Refund Processing', 'Refund Completed'].includes(
+          orderData.cancellationStatus || ''
+        )
+      ) {
+        return res.status(409).json({
+          error: `A cancellation request or cancellation status ("${orderData.cancellationStatus || orderData.status}") already exists for this order.`,
+        });
+      }
+
+      // Check existing order & shipment status
+      const currentOrderStatus = orderData.status || 'Pending';
+      let currentShippingStatus = orderData.shippingStatus || '';
+
+      let shipmentDoc = null;
+      if (orderData.shipmentId) {
+        const sSnap = await db.collection('shipments').doc(orderData.shipmentId).get();
+        if (sSnap.exists) shipmentDoc = { id: sSnap.id, ...sSnap.data() };
+      } else {
+        const sQuery = await db.collection('shipments').where('internalOrderId', '==', orderId).limit(1).get();
+        if (!sQuery.empty) shipmentDoc = { id: sQuery.docs[0].id, ...sQuery.docs[0].data() };
+      }
+
+      if (shipmentDoc?.shipmentStatus) {
+        currentShippingStatus = shipmentDoc.shipmentStatus;
+      }
+
+      // If Shiprocket AWB exists, check live Shiprocket status before allowing cancellation
+      if (shipmentDoc?.awbCode) {
+        try {
+          const token = await getShiprocketToken();
+          const trackRes = await fetch(`${SHIPROCKET_API_BASE}/courier/track/awb/${shipmentDoc.awbCode}`, {
+            method: 'GET',
+            headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+          });
+          if (trackRes.ok) {
+            const trackData = await trackRes.json();
+            const liveStatus = trackData?.tracking_data?.shipment_track?.[0]?.current_status;
+            if (liveStatus) currentShippingStatus = liveStatus;
+          }
+        } catch (e) {
+          // Proceed with Firestore shipment status if live check unavailable
+        }
+      }
+
+      const shippedStatuses = ['Picked Up', 'In Transit', 'Out for Delivery', 'Delivered', 'Completed', 'Shipped'];
+      if (
+        shippedStatuses.includes(currentOrderStatus) ||
+        shippedStatuses.some((st) => currentShippingStatus.toLowerCase().includes(st.toLowerCase()))
+      ) {
+        return res.status(400).json({
+          error: 'This order has already been shipped or delivered and cannot be cancelled. Please submit a Return Request within 7 days of delivery under our Return Policy.',
+          alreadyShipped: true,
+        });
+      }
+
+      const nowIso = new Date().toISOString();
+      const requestId = `canc_${Date.now()}_${Math.floor(100 + Math.random() * 900)}`;
+      const isPaid = orderData.paymentStatus === 'Paid';
+
+      // Unpaid & Unshipped orders can be cancelled safely without initiating a refund
+      if (!isPaid) {
+        // If unshipped Shiprocket order exists, attempt Shiprocket cancellation FIRST
+        if (shipmentDoc?.shiprocketOrderId && shipmentDoc.shipmentStatus !== 'Cancelled') {
+          try {
+            const token = await getShiprocketToken();
+            const cancelResp = await fetch(`${SHIPROCKET_API_BASE}/orders/cancel`, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+              body: JSON.stringify({ ids: [shipmentDoc.shiprocketOrderId] }),
+            });
+            if (!cancelResp.ok) {
+              const cErr = await cancelResp.json().catch(() => ({}));
+              return res.status(400).json({
+                error: cErr.message || 'Could not cancel associated courier booking. Support review requested.',
+              });
+            }
+          } catch (srErr) {
+            if (srErr.code !== 'CREDENTIALS_MISSING') {
+              return res.status(502).json({ error: `Shipment cancellation check failed: ${srErr.message}` });
+            }
+          }
+          await db.collection('shipments').doc(shipmentDoc.id).update({
+            shipmentStatus: 'Cancelled',
+            updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+          });
+        }
+
+        const cancellationRecord = {
+          id: requestId,
+          orderId,
+          orderNumber: orderData.orderNumber || orderId,
+          userId: user.uid,
+          customerName: orderData.customerName,
+          customerPhone: orderData.customerPhone,
+          customerEmail: orderData.customerEmail,
+          reason: String(reason).trim(),
+          customerComments: String(comments || '').trim(),
+          requestedAt: nowIso,
+          status: 'Cancelled',
+          reviewedAt: nowIso,
+          reviewedBy: 'system',
+          adminNote: 'Auto-cancelled unpaid, unshipped order',
+          refundTriggered: false,
+        };
+
+        await db.runTransaction(async (transaction) => {
+          // Restore stock safely
+          for (const item of orderData.items || []) {
+            const pid = item.productId || item.product?.id || item.id;
+            if (pid) {
+              const pRef = db.collection('products').doc(pid);
+              const pSnap = await transaction.get(pRef);
+              if (pSnap.exists) {
+                const nextStock = Number(pSnap.data().stock || 0) + (Number(item.quantity) || 1);
+                transaction.update(pRef, {
+                  stock: nextStock,
+                  status: 'active',
+                  isActive: true,
+                  updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+                });
+              }
+            }
+          }
+
+          transaction.update(orderRef, {
+            status: 'Cancelled',
+            cancellationStatus: 'Cancelled',
+            cancellationRequest: cancellationRecord,
+            cancelledAt: nowIso,
+            ...(shipmentDoc ? { shippingStatus: 'Cancelled' } : {}),
+            activities: admin.firestore.FieldValue.arrayUnion({
+              id: `act_${Date.now()}`,
+              orderId,
+              actorId: user.uid,
+              actorName: orderData.customerName || 'Customer',
+              actorEmail: user.email || '',
+              actorRole: 'customer',
+              action: 'Order Cancelled (Unpaid)',
+              description: `Customer cancelled unpaid order. Reason: ${reason}${comments ? ` (${comments})` : ''}`,
+              timestamp: nowIso,
+            }),
+            updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+          });
+        });
+
+        await db.collection('cancellation_return_requests').doc(requestId).set({
+          ...cancellationRecord,
+          requestType: 'cancellation',
+          orderAmount: orderData.totalAmount,
+          paymentMethod: orderData.paymentMethod,
+          paymentStatus: orderData.paymentStatus,
+          shippingStatus: currentShippingStatus || 'Not Shipped',
+          comments: String(comments || '').trim(),
+          updatedAt: nowIso,
+        });
+
+        return res.status(200).json({
+          success: true,
+          status: 'Cancelled',
+          cancellationStatus: 'Cancelled',
+          request: cancellationRecord,
+          message: 'Your unpaid order has been cancelled successfully.',
+        });
+      }
+
+      // Paid, unshipped order: Create Cancellation Request for Admin approval & refund workflow
+      const cancellationRecord = {
+        id: requestId,
+        orderId,
+        orderNumber: orderData.orderNumber || orderId,
+        userId: user.uid,
+        customerName: orderData.customerName,
+        customerPhone: orderData.customerPhone,
+        customerEmail: orderData.customerEmail,
+        reason: String(reason).trim(),
+        customerComments: String(comments || '').trim(),
+        requestedAt: nowIso,
+        status: 'Cancellation Requested',
+        refundTriggered: false,
+      };
+
+      await orderRef.update({
+        cancellationStatus: 'Cancellation Requested',
+        cancellationRequest: cancellationRecord,
+        activities: admin.firestore.FieldValue.arrayUnion({
+          id: `act_${Date.now()}`,
+          orderId,
+          actorId: user.uid,
+          actorName: orderData.customerName || 'Customer',
+          actorEmail: user.email || '',
+          actorRole: 'customer',
+          action: 'Cancellation Requested',
+          description: `Customer requested order cancellation. Reason: ${reason}${comments ? ` (${comments})` : ''}`,
+          timestamp: nowIso,
+        }),
+        updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+      });
+
+      await db.collection('cancellation_return_requests').doc(requestId).set({
+        ...cancellationRecord,
+        requestType: 'cancellation',
+        orderAmount: orderData.totalAmount,
+        paymentMethod: orderData.paymentMethod,
+        paymentStatus: orderData.paymentStatus,
+        shippingStatus: currentShippingStatus || 'Not Shipped',
+        comments: String(comments || '').trim(),
+        updatedAt: nowIso,
+      });
+
+      await db.collection('notifications').doc(`notif_${Date.now()}`).set({
+        id: `notif_${Date.now()}`,
+        type: 'order_cancelled',
+        title: `Cancellation Request · #${orderData.orderNumber || orderId}`,
+        description: `${orderData.customerName} requested cancellation (₹${orderData.totalAmount}). Reason: ${reason}`,
+        timestamp: nowIso,
+        relatedId: orderId,
+        relatedType: 'order',
+        read: false,
+      });
+
+      return res.status(200).json({
+        success: true,
+        status: orderData.status,
+        cancellationStatus: 'Cancellation Requested',
+        request: cancellationRecord,
+        message: 'Cancellation request submitted! Our team will review it shortly before processing your refund.',
+      });
+    } catch (err) {
+      console.error('Error requesting cancellation:', err);
+      return res.status(err.status || 500).json({ error: err.message || 'Cancellation request failed' });
+    }
+  });
+});
+
+/**
+ * POST /api/orders/request-return
+ * Authenticated Customer Endpoint for 7-Day Return Requests
+ */
+exports.requestOrderReturn = functions.https.onRequest((req, res) => {
+  cors(req, res, async () => {
+    if (req.method !== 'POST') {
+      return res.status(405).json({ error: 'Method Not Allowed' });
+    }
+
+    try {
+      const user = await verifyFirebaseAuth(req);
+      const { orderId, reason, description, images, returnItems } = req.body;
+
+      if (!orderId || !reason || !String(reason).trim()) {
+        return res.status(400).json({ error: 'orderId and return reason are required' });
+      }
+
+      const orderRef = db.collection('orders').doc(orderId);
+      const orderSnap = await orderRef.get();
+      if (!orderSnap.exists) {
+        return res.status(404).json({ error: 'Order not found' });
+      }
+      const orderData = orderSnap.data();
+
+      const isOwner =
+        orderData.userId === user.uid ||
+        (orderData.customerEmail && user.email && orderData.customerEmail.toLowerCase() === user.email.toLowerCase());
+      if (!isOwner && !isAdminDecodedToken(user)) {
+        return res.status(403).json({ error: 'Forbidden: You cannot request a return for another customer order' });
+      }
+
+      // Only delivered/completed orders can be returned
+      const isDelivered =
+        ['Delivered', 'Completed'].includes(orderData.status) ||
+        orderData.shippingStatus === 'Delivered';
+      if (!isDelivered) {
+        return res.status(400).json({
+          error: 'Returns can only be requested after the order has been delivered.',
+        });
+      }
+
+      // Duplicate return request guard
+      if (
+        orderData.returnStatus &&
+        !['None', 'Return Rejected'].includes(orderData.returnStatus)
+      ) {
+        return res.status(409).json({
+          error: `A return request ("${orderData.returnStatus}") is already active for this order.`,
+        });
+      }
+
+      // Load Configurable Store Return Policy from Firestore
+      let returnPolicy = {};
+      try {
+        const settingsSnap = await db.collection('settings').doc('store').get();
+        if (settingsSnap.exists && settingsSnap.data()?.returnPolicy) {
+          returnPolicy = settingsSnap.data().returnPolicy;
+        }
+      } catch (pErr) {
+        console.warn('Return policy lookup fallback:', pErr.message);
+      }
+
+      const policyEnabled = returnPolicy.enabled !== false;
+      const windowDays =
+        Number(returnPolicy.returnWindowDays) >= 1
+          ? Math.round(Number(returnPolicy.returnWindowDays))
+          : RETURN_WINDOW_DAYS;
+
+      const STATUTORY_REASONS = [
+        'Received damaged product',
+        'Defective / Not working',
+        'Wrong product received',
+        'Wrong colour / Variant received',
+        'Missing accessories / Parts',
+        'Product different from description',
+        'Product damaged',
+        'Defective product',
+        'Different product/variant received',
+        'Missing item or accessory',
+      ];
+      const trimmedReason = String(reason).trim();
+      const isStatutoryFault = STATUTORY_REASONS.includes(trimmedReason);
+
+      if (!policyEnabled && !isStatutoryFault) {
+        return res.status(403).json({
+          error: 'Standard change-of-mind returns are currently disabled by store policy. Statutory claims for damaged, defective, or incorrect items remain supported.',
+        });
+      }
+
+      // Enforce configured calendar-day Return Window from actual Delivery Date
+      const deliveryIso = orderData.deliveredAt || orderData.updatedAt?.toDate?.()?.toISOString?.() || orderData.createdAt;
+      const deliveredMs = new Date(deliveryIso).getTime();
+      const nowMs = Date.now();
+      const daysSinceDelivery = (nowMs - deliveredMs) / (1000 * 60 * 60 * 24);
+
+      if (!isNaN(daysSinceDelivery) && daysSinceDelivery > windowDays) {
+        return res.status(400).json({
+          error: `The ${windowDays}-calendar-day return window from delivery (${Math.floor(daysSinceDelivery)} days ago) has expired. For manufacturer defects within warranty, please contact Atharv Electrical support.`,
+          windowExpired: true,
+        });
+      }
+
+      const safeImages = Array.isArray(images) ? images.slice(0, 6) : [];
+      const photoRequiredReasons = Array.isArray(returnPolicy.requirePhotoForReasons)
+        ? returnPolicy.requirePhotoForReasons
+        : ['Received damaged product', 'Defective / Not working', 'Wrong product received', 'Wrong colour / Variant received', 'Missing accessories / Parts'];
+
+      if (photoRequiredReasons.includes(trimmedReason) && safeImages.length === 0) {
+        return res.status(400).json({
+          error: `Please upload at least 1 supporting photo for "${trimmedReason}".`,
+        });
+      }
+
+      // Calculate policy-based refund estimate (preserving full refund for statutory fault goods)
+      const orderAmt = Math.max(0, Number(orderData.totalAmount) || 0);
+      let shippingDeduction = 0;
+      let restockingDeduction = 0;
+      if (returnPolicy.refundType === 'partial' && !isStatutoryFault) {
+        if (returnPolicy.deductReturnShipping) {
+          shippingDeduction = Math.max(0, Number(returnPolicy.returnShippingDeductionAmount) || 0);
+        }
+        if (returnPolicy.restockingFeeType === 'percentage') {
+          restockingDeduction = Math.round((orderAmt * Math.min(100, Number(returnPolicy.restockingFeeValue) || 0)) / 100);
+        } else if (returnPolicy.restockingFeeType === 'flat') {
+          restockingDeduction = Math.max(0, Number(returnPolicy.restockingFeeValue) || 0);
+        }
+      }
+      const totalDeduction = Math.min(orderAmt, shippingDeduction + restockingDeduction);
+      const calculatedRefundAmount = Math.max(0, Math.round(orderAmt - totalDeduction));
+
+      const nowIso = new Date().toISOString();
+      const requestId = `ret_${Date.now()}_${Math.floor(100 + Math.random() * 900)}`;
+      const safeReturnItems = Array.isArray(returnItems) ? returnItems : [];
+
+      const returnRecord = {
+        id: requestId,
+        orderId,
+        orderNumber: orderData.orderNumber || orderId,
+        userId: user.uid,
+        customerName: orderData.customerName,
+        customerPhone: orderData.customerPhone,
+        customerEmail: orderData.customerEmail,
+        reason: trimmedReason,
+        description: String(description || '').trim(),
+        images: safeImages,
+        returnItems: safeReturnItems,
+        requestedAt: nowIso,
+        deliveredAt: deliveryIso,
+        status: 'Return Requested',
+        refundType: totalDeduction > 0 ? 'partial' : 'full',
+        calculatedRefundAmount,
+        deductionAmount: totalDeduction,
+      };
+
+      await orderRef.update({
+        returnStatus: 'Return Requested',
+        returnRequest: returnRecord,
+        activities: admin.firestore.FieldValue.arrayUnion({
+          id: `act_${Date.now()}`,
+          orderId,
+          actorId: user.uid,
+          actorName: orderData.customerName || 'Customer',
+          actorEmail: user.email || '',
+          actorRole: 'customer',
+          action: 'Return Requested',
+          description: `Customer submitted ${windowDays}-day return request. Reason: ${trimmedReason}${description ? ` — ${description}` : ''}`,
+          timestamp: nowIso,
+        }),
+        updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+      });
+
+      await db.collection('cancellation_return_requests').doc(requestId).set({
+        ...returnRecord,
+        requestType: 'return',
+        orderAmount: orderData.totalAmount,
+        paymentMethod: orderData.paymentMethod,
+        paymentStatus: orderData.paymentStatus,
+        shippingStatus: orderData.shippingStatus || 'Delivered',
+        comments: String(description || '').trim(),
+        updatedAt: nowIso,
+      });
+
+      await db.collection('notifications').doc(`notif_${Date.now()}`).set({
+        id: `notif_${Date.now()}`,
+        type: 'refund_requested',
+        title: `Return Request · #${orderData.orderNumber || orderId}`,
+        description: `${orderData.customerName} requested a return (₹${orderData.totalAmount}). Reason: ${trimmedReason}`,
+        timestamp: nowIso,
+        relatedId: orderId,
+        relatedType: 'order',
+        read: false,
+      });
+
+      return res.status(200).json({
+        success: true,
+        returnStatus: 'Return Requested',
+        request: returnRecord,
+        message: 'Return request submitted for inspection and admin review. We will update your status shortly.',
+      });
+    } catch (err) {
+      console.error('Error requesting return:', err);
+      return res.status(err.status || 500).json({ error: err.message || 'Return request failed' });
+    }
+  });
+});
+
+/**
+ * POST /api/admin/cancellations/review
+ * Admin-only endpoint to approve/reject cancellations & returns, record transit/receipt/inspection, or approve refunds
+ */
+exports.adminReviewCancellationOrReturn = shiprocketWithSecrets.https.onRequest((req, res) => {
+  cors(req, res, async () => {
+    if (req.method !== 'POST') {
+      return res.status(405).json({ error: 'Method Not Allowed' });
+    }
+
+    try {
+      const adminUser = await verifyAdminAuth(req);
+      const {
+        orderId,
+        requestId,
+        action,
+        adminNote,
+        rejectionReason,
+        refundAmount,
+        inspectionNotes,
+        inspectionStatus,
+        deductionAmount,
+        deductionReason,
+      } = req.body;
+
+      if (!orderId || !action) {
+        return res.status(400).json({ error: 'orderId and action are required' });
+      }
+
+      const orderRef = db.collection('orders').doc(orderId);
+      const orderSnap = await orderRef.get();
+      if (!orderSnap.exists) {
+        return res.status(404).json({ error: `Order "${orderId}" not found` });
+      }
+      const orderData = orderSnap.data();
+      const nowIso = new Date().toISOString();
+
+      if (action === 'add_note') {
+        if (!adminNote || !String(adminNote).trim()) {
+          return res.status(400).json({ error: 'Note text is required' });
+        }
+        const noteObj = {
+          id: `note_${Date.now()}`,
+          note: String(adminNote).trim(),
+          adminId: adminUser.uid,
+          adminEmail: adminUser.email || '',
+          createdAt: nowIso,
+        };
+        await orderRef.update({
+          adminNotes: admin.firestore.FieldValue.arrayUnion(noteObj),
+          activities: admin.firestore.FieldValue.arrayUnion({
+            id: `act_${Date.now()}`,
+            orderId,
+            actorId: adminUser.uid,
+            actorName: adminUser.name || 'Admin',
+            actorEmail: adminUser.email || '',
+            actorRole: 'admin',
+            action: 'Internal Admin Note Added',
+            description: String(adminNote).trim(),
+            timestamp: nowIso,
+          }),
+          updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+        });
+        if (requestId) {
+          await db.collection('cancellation_return_requests').doc(requestId).set({
+            adminNote: String(adminNote).trim(),
+            updatedAt: nowIso,
+          }, { merge: true });
+        }
+        return res.status(200).json({ success: true, message: 'Internal admin note recorded.' });
+      }
+
+      if (action === 'approve_cancellation') {
+        if (['Cancelled', 'Cancellation Approved', 'Refund Pending', 'Refund Processing', 'Refund Completed'].includes(orderData.cancellationStatus || '')) {
+          return res.status(409).json({ error: 'This cancellation has already been approved.' });
+        }
+
+        // Check shipment & cancel Shiprocket order if unshipped shipment exists
+        let shipmentDoc = null;
+        if (orderData.shipmentId) {
+          const sSnap = await db.collection('shipments').doc(orderData.shipmentId).get();
+          if (sSnap.exists) shipmentDoc = { id: sSnap.id, ...sSnap.data() };
+        } else {
+          const sQuery = await db.collection('shipments').where('internalOrderId', '==', orderId).limit(1).get();
+          if (!sQuery.empty) shipmentDoc = { id: sQuery.docs[0].id, ...sQuery.docs[0].data() };
+        }
+
+        if (shipmentDoc?.shiprocketOrderId && shipmentDoc.shipmentStatus !== 'Cancelled') {
+          try {
+            const token = await getShiprocketToken();
+            const cancelRes = await fetch(`${SHIPROCKET_API_BASE}/orders/cancel`, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+              body: JSON.stringify({ ids: [shipmentDoc.shiprocketOrderId] }),
+            });
+            if (!cancelRes.ok) {
+              const errBody = await cancelRes.json().catch(() => ({}));
+              return res.status(400).json({
+                error: errBody.message || 'Shiprocket shipment could not be cancelled. Check courier pickup status before cancelling.',
+              });
+            }
+          } catch (srErr) {
+            if (srErr.code !== 'CREDENTIALS_MISSING') {
+              return res.status(502).json({ error: `Shiprocket error: ${srErr.message}` });
+            }
+          }
+          await db.collection('shipments').doc(shipmentDoc.id).update({
+            shipmentStatus: 'Cancelled',
+            updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+          });
+        }
+
+        const isPaid = orderData.paymentStatus === 'Paid';
+        const nextCancellationStatus = isPaid ? 'Refund Pending' : 'Cancelled';
+
+        await db.runTransaction(async (transaction) => {
+          for (const item of orderData.items || []) {
+            const pid = item.productId || item.product?.id || item.id;
+            if (pid) {
+              const pRef = db.collection('products').doc(pid);
+              const pSnap = await transaction.get(pRef);
+              if (pSnap.exists) {
+                const nextStock = Number(pSnap.data().stock || 0) + (Number(item.quantity) || 1);
+                transaction.update(pRef, {
+                  stock: nextStock,
+                  status: 'active',
+                  isActive: true,
+                  updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+                });
+              }
+            }
+          }
+
+          transaction.update(orderRef, {
+            status: 'Cancelled',
+            cancelledAt: nowIso,
+            cancellationStatus: nextCancellationStatus,
+            ...(shipmentDoc ? { shippingStatus: 'Cancelled' } : {}),
+            ...(orderData.cancellationRequest
+              ? {
+                  'cancellationRequest.status': nextCancellationStatus,
+                  'cancellationRequest.reviewedBy': adminUser.uid,
+                  'cancellationRequest.reviewedByEmail': adminUser.email || '',
+                  'cancellationRequest.reviewedAt': nowIso,
+                  'cancellationRequest.adminNote': String(adminNote || '').trim(),
+                }
+              : {}),
+            ...(isPaid
+              ? {
+                  refundDetails: {
+                    amount: Number(orderData.totalAmount) || 0,
+                    status: 'Pending',
+                    method: orderData.paymentMethod || 'Cashfree',
+                    paymentReference: orderData.cashfreePaymentId || orderData.cashfreeOrderId || orderId,
+                    reason: orderData.cancellationRequest?.reason || 'Approved Cancellation',
+                  },
+                }
+              : {}),
+            activities: admin.firestore.FieldValue.arrayUnion({
+              id: `act_${Date.now()}`,
+              orderId,
+              actorId: adminUser.uid,
+              actorName: adminUser.name || 'Admin',
+              actorEmail: adminUser.email || '',
+              actorRole: 'admin',
+              action: 'Cancellation Approved',
+              description: `Admin approved cancellation.${isPaid ? ' Status set to Refund Pending.' : ''}${adminNote ? ` Note: ${adminNote}` : ''}`,
+              timestamp: nowIso,
+            }),
+            updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+          });
+        });
+
+        const reqIdToUpdate = requestId || orderData.cancellationRequest?.id;
+        if (reqIdToUpdate) {
+          await db.collection('cancellation_return_requests').doc(reqIdToUpdate).set({
+            status: nextCancellationStatus,
+            reviewedBy: adminUser.uid,
+            reviewedByEmail: adminUser.email || '',
+            reviewedAt: nowIso,
+            adminNote: String(adminNote || '').trim(),
+            ...(isPaid ? { refundStatus: 'Refund Pending', refundAmount: orderData.totalAmount } : {}),
+            updatedAt: nowIso,
+          }, { merge: true });
+        }
+
+        await db.collection('admin_logs').add({
+          actorId: adminUser.uid,
+          actorName: adminUser.name || 'Admin',
+          actorEmail: adminUser.email || '',
+          actorRole: 'admin',
+          action: 'Cancellation Approved',
+          module: 'Orders',
+          recordId: orderId,
+          description: `Approved cancellation for Order #${orderData.orderNumber || orderId}. Next status: ${nextCancellationStatus}`,
+          timestamp: nowIso,
+        });
+
+        return res.status(200).json({
+          success: true,
+          cancellationStatus: nextCancellationStatus,
+          message: `Cancellation approved! ${isPaid ? 'Order moved to Refund Pending.' : 'Order cancelled.'}`,
+        });
+      }
+
+      if (action === 'reject_cancellation') {
+        const reasonText = String(rejectionReason || adminNote || '').trim();
+        if (!reasonText) {
+          return res.status(400).json({ error: 'Rejection reason is required' });
+        }
+        await orderRef.update({
+          cancellationStatus: 'Cancellation Rejected',
+          ...(orderData.cancellationRequest
+            ? {
+                'cancellationRequest.status': 'Cancellation Rejected',
+                'cancellationRequest.rejectionReason': reasonText,
+                'cancellationRequest.reviewedBy': adminUser.uid,
+                'cancellationRequest.reviewedByEmail': adminUser.email || '',
+                'cancellationRequest.reviewedAt': nowIso,
+              }
+            : {}),
+          activities: admin.firestore.FieldValue.arrayUnion({
+            id: `act_${Date.now()}`,
+            orderId,
+            actorId: adminUser.uid,
+            actorName: adminUser.name || 'Admin',
+            actorEmail: adminUser.email || '',
+            actorRole: 'admin',
+            action: 'Cancellation Rejected',
+            description: `Cancellation rejected. Reason: ${reasonText}`,
+            timestamp: nowIso,
+          }),
+          updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+        });
+
+        const reqIdToUpdate = requestId || orderData.cancellationRequest?.id;
+        if (reqIdToUpdate) {
+          await db.collection('cancellation_return_requests').doc(reqIdToUpdate).set({
+            status: 'Cancellation Rejected',
+            rejectionReason: reasonText,
+            reviewedBy: adminUser.uid,
+            reviewedByEmail: adminUser.email || '',
+            reviewedAt: nowIso,
+            updatedAt: nowIso,
+          }, { merge: true });
+        }
+
+        await db.collection('admin_logs').add({
+          actorId: adminUser.uid,
+          actorEmail: adminUser.email || '',
+          actorRole: 'admin',
+          action: 'Cancellation Rejected',
+          module: 'Orders',
+          recordId: orderId,
+          description: `Rejected cancellation for Order #${orderData.orderNumber || orderId}: ${reasonText}`,
+          timestamp: nowIso,
+        });
+
+        return res.status(200).json({ success: true, cancellationStatus: 'Cancellation Rejected', message: 'Cancellation request rejected.' });
+      }
+
+      if (['approve_return', 'reject_return', 'mark_in_transit', 'mark_received', 'mark_inspection_pending', 'approve_refund'].includes(action)) {
+        const statusMap = {
+          approve_return: 'Return Approved',
+          reject_return: 'Return Rejected',
+          mark_in_transit: 'Return In Transit',
+          mark_received: 'Return Received',
+          mark_inspection_pending: 'Inspection Pending',
+          approve_refund: 'Refund Approved',
+        };
+        const nextReturnStatus = statusMap[action];
+        const reasonText = String(rejectionReason || adminNote || '').trim();
+        if (action === 'reject_return' && !reasonText) {
+          return res.status(400).json({ error: 'Rejection reason is required to reject a return request' });
+        }
+
+        const maxOrderAmount = Math.max(0, Number(orderData.totalAmount) || 0);
+        const requestedRefundAmt =
+          refundAmount !== undefined && refundAmount !== null && !isNaN(Number(refundAmount))
+            ? Number(refundAmount)
+            : Number(orderData.returnRequest?.calculatedRefundAmount) || maxOrderAmount;
+        if (action === 'approve_refund' && (requestedRefundAmt <= 0 || requestedRefundAmt > maxOrderAmount)) {
+          return res.status(400).json({
+            error: `Approved refund amount (₹${requestedRefundAmt}) must be between ₹1 and ₹${maxOrderAmount}.`,
+          });
+        }
+        const safeDeduction = Math.max(0, Number(deductionAmount) || 0);
+
+        const updatePayload = {
+          returnStatus: nextReturnStatus,
+          ...(orderData.returnRequest
+            ? {
+                'returnRequest.status': nextReturnStatus,
+                'returnRequest.reviewedBy': adminUser.uid,
+                'returnRequest.reviewedByEmail': adminUser.email || '',
+                'returnRequest.reviewedAt': nowIso,
+                ...(adminNote ? { 'returnRequest.adminNote': String(adminNote).trim() } : {}),
+                ...(inspectionNotes ? { 'returnRequest.inspectionNotes': String(inspectionNotes).trim() } : {}),
+                ...(inspectionStatus ? { 'returnRequest.inspectionStatus': inspectionStatus } : {}),
+                ...(action === 'mark_received' ? { 'returnRequest.receivedAt': nowIso } : {}),
+                ...(action === 'approve_refund'
+                  ? {
+                      'returnRequest.calculatedRefundAmount': requestedRefundAmt,
+                      'returnRequest.deductionAmount': safeDeduction,
+                      'returnRequest.refundType': requestedRefundAmt < maxOrderAmount ? 'partial' : 'full',
+                      ...(deductionReason ? { 'returnRequest.deductionReason': String(deductionReason).trim() } : {}),
+                    }
+                  : {}),
+                ...(action === 'reject_return' ? { 'returnRequest.rejectionReason': reasonText } : {}),
+              }
+            : {}),
+          ...(action === 'approve_refund'
+            ? {
+                refundStatus: 'Refund Pending',
+                refundAmount: requestedRefundAmt,
+                refundDetails: {
+                  amount: requestedRefundAmt,
+                  status: 'Pending',
+                  method: orderData.paymentMethod || 'Cashfree',
+                  paymentReference: orderData.cashfreePaymentId || orderData.cashfreeOrderId || orderId,
+                  reason: deductionReason || orderData.returnRequest?.reason || 'Approved Return Refund',
+                },
+              }
+            : {}),
+          activities: admin.firestore.FieldValue.arrayUnion({
+            id: `act_${Date.now()}`,
+            orderId,
+            actorId: adminUser.uid,
+            actorName: adminUser.name || 'Admin',
+            actorEmail: adminUser.email || '',
+            actorRole: 'admin',
+            action: nextReturnStatus,
+            description: `Return updated to ${nextReturnStatus}.${action === 'approve_refund' ? ` Approved refund: ₹${requestedRefundAmt}${safeDeduction > 0 ? ` (Deduction ₹${safeDeduction})` : ''}.` : ''}${inspectionNotes ? ` Inspection: ${inspectionNotes}` : ''}${reasonText ? ` Note: ${reasonText}` : ''}`,
+            timestamp: nowIso,
+          }),
+          updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+        };
+
+        await orderRef.update(updatePayload);
+
+        const reqIdToUpdate = requestId || orderData.returnRequest?.id;
+        if (reqIdToUpdate) {
+          await db.collection('cancellation_return_requests').doc(reqIdToUpdate).set({
+            status: nextReturnStatus,
+            ...(action === 'reject_return' ? { rejectionReason: reasonText } : {}),
+            ...(adminNote ? { adminNote: String(adminNote).trim() } : {}),
+            ...(inspectionNotes ? { inspectionNotes: String(inspectionNotes).trim() } : {}),
+            ...(inspectionStatus ? { inspectionStatus } : {}),
+            ...(action === 'mark_received' ? { receivedAt: nowIso } : {}),
+            ...(action === 'approve_refund'
+              ? {
+                  refundStatus: 'Refund Pending',
+                  refundAmount: requestedRefundAmt,
+                  calculatedRefundAmount: requestedRefundAmt,
+                  deductionAmount: safeDeduction,
+                  refundType: requestedRefundAmt < maxOrderAmount ? 'partial' : 'full',
+                  ...(deductionReason ? { deductionReason: String(deductionReason).trim() } : {}),
+                }
+              : {}),
+            reviewedBy: adminUser.uid,
+            reviewedByEmail: adminUser.email || '',
+            reviewedAt: nowIso,
+            updatedAt: nowIso,
+          }, { merge: true });
+        }
+
+        await db.collection('admin_logs').add({
+          actorId: adminUser.uid,
+          actorEmail: adminUser.email || '',
+          actorRole: 'admin',
+          action: nextReturnStatus,
+          module: 'Orders',
+          recordId: orderId,
+          description: `Return workflow updated to ${nextReturnStatus} for Order #${orderData.orderNumber || orderId}`,
+          timestamp: nowIso,
+        });
+
+        return res.status(200).json({
+          success: true,
+          returnStatus: nextReturnStatus,
+          message: `Return status updated to "${nextReturnStatus}".`,
+        });
+      }
+
+      return res.status(400).json({ error: `Unsupported action: ${action}` });
+    } catch (err) {
+      console.error('Error in adminReviewCancellationOrReturn:', err);
+      return res.status(err.status || 500).json({ error: err.message || 'Admin review operation failed' });
     }
   });
 });
@@ -1041,19 +2708,65 @@ exports.setAdminRole = functions.https.onCall(async (data, context) => {
  * =========================================================================
  */
 
+function extractCleanEmail(rawEmail) {
+  if (!rawEmail) return null;
+  const parts = rawEmail.split(/(?<=\.com|\.org|\.net|\.in|\.co\b)/i);
+  return (parts[0] || rawEmail).trim();
+}
+
+function timingSafeCompare(a, b) {
+  if (typeof a !== 'string' || typeof b !== 'string') return false;
+  const strA = a.trim();
+  const strB = b.trim();
+  const hashA = crypto.createHash('sha256').update(strA).digest();
+  const hashB = crypto.createHash('sha256').update(strB).digest();
+  return crypto.timingSafeEqual(hashA, hashB) && strA.length === strB.length;
+}
+
 async function getShiprocketCredentials() {
-  const envEmail = process.env.SHIPROCKET_EMAIL;
-  const envPassword = process.env.SHIPROCKET_PASSWORD;
-  if (envEmail && envPassword) {
-    return { email: envEmail, password: envPassword, source: 'env' };
+  // 1. Read from Firebase Secret Manager bound secrets
+  let email = null;
+  let password = null;
+
+  try {
+    if (shiprocketEmail && typeof shiprocketEmail.value === 'function') {
+      email = shiprocketEmail.value();
+    }
+  } catch (e) {}
+
+  try {
+    if (shiprocketPassword && typeof shiprocketPassword.value === 'function') {
+      password = shiprocketPassword.value();
+    }
+  } catch (e) {}
+
+  // 2. Read from runtime environment variables injected by Secret Manager
+  if (!email && process.env.SHIPROCKET_EMAIL) {
+    email = process.env.SHIPROCKET_EMAIL;
+  }
+  if (!password && process.env.SHIPROCKET_PASSWORD) {
+    password = process.env.SHIPROCKET_PASSWORD;
   }
 
+  if (email && password) {
+    return {
+      email: extractCleanEmail(email),
+      password: password.trim(),
+      source: 'secret_manager',
+    };
+  }
+
+  // 3. Fallback to Firestore configuration for custom admin override
   try {
     const configDoc = await db.collection('system').doc('shiprocket_config').get();
     if (configDoc.exists) {
       const data = configDoc.data();
       if (data.email && data.password) {
-        return { email: data.email, password: data.password, source: 'firestore' };
+        return {
+          email: extractCleanEmail(data.email),
+          password: data.password.trim(),
+          source: 'firestore',
+        };
       }
     }
   } catch (err) {
@@ -1066,8 +2779,8 @@ async function getShiprocketCredentials() {
       const data = storeSettingsDoc.data();
       if (data.shiprocketConfig?.email && data.shiprocketConfig?.password) {
         return {
-          email: data.shiprocketConfig.email,
-          password: data.shiprocketConfig.password,
+          email: extractCleanEmail(data.shiprocketConfig.email),
+          password: data.shiprocketConfig.password.trim(),
           source: 'store_settings',
         };
       }
@@ -1075,6 +2788,28 @@ async function getShiprocketCredentials() {
   } catch (err) {
     console.warn('Error reading store settings for shiprocket:', err.message);
   }
+
+  return null;
+}
+
+async function getShiprocketWebhookSecret() {
+  try {
+    if (shiprocketWebhookSecret && typeof shiprocketWebhookSecret.value === 'function') {
+      const val = shiprocketWebhookSecret.value();
+      if (val) return val.trim();
+    }
+  } catch (e) {}
+
+  if (process.env.SHIPROCKET_WEBHOOK_SECRET) {
+    return process.env.SHIPROCKET_WEBHOOK_SECRET.trim();
+  }
+
+  try {
+    const configDoc = await db.collection('system').doc('shiprocket_config').get();
+    if (configDoc.exists && configDoc.data().webhookSecret) {
+      return configDoc.data().webhookSecret.trim();
+    }
+  } catch (e) {}
 
   return null;
 }
@@ -1097,38 +2832,100 @@ async function getShiprocketToken(forceRefresh = false) {
 
   const credentials = await getShiprocketCredentials();
   if (!credentials) {
-    const error = new Error('Shiprocket API credentials are not configured. Please add your Shiprocket email and password in Store Settings or environment variables.');
+    const error = new Error('Shiprocket API credentials are not configured in Secret Manager or settings.');
     error.code = 'CREDENTIALS_MISSING';
     throw error;
   }
 
-  const res = await fetch(`${SHIPROCKET_API_BASE}/auth/login`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      email: credentials.email,
-      password: credentials.password,
-    }),
-  });
+  let resData;
+  let lastErr;
+  for (let attempt = 1; attempt <= 2; attempt++) {
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 12000);
+    try {
+      const res = await fetch(`${SHIPROCKET_API_BASE}/auth/login`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          email: credentials.email,
+          password: credentials.password,
+        }),
+        signal: controller.signal,
+      });
+      clearTimeout(timeout);
 
-  const resData = await res.json();
-  if (!res.ok || !resData.token) {
-    const error = new Error(resData.message || 'Shiprocket authentication failed with provided credentials');
-    error.code = 'AUTH_FAILED';
-    error.details = resData;
-    throw error;
+      resData = await res.json();
+      if (res.ok && resData.token) {
+        const token = resData.token;
+        const expiresAt = Date.now() + 9 * 24 * 3600 * 1000; // 9 days
+
+        await db.collection('system').doc('shiprocket_auth').set({
+          token,
+          expiresAt,
+          updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+        }, { merge: true });
+
+        return token;
+      } else {
+        lastErr = new Error(resData.message || 'Shiprocket authentication failed with provided credentials');
+        lastErr.code = 'AUTH_FAILED';
+        break; // Do not retry invalid credentials
+      }
+    } catch (err) {
+      clearTimeout(timeout);
+      lastErr = err;
+      if (attempt < 2) {
+        await new Promise((r) => setTimeout(r, 1000));
+      }
+    }
   }
 
-  const token = resData.token;
-  const expiresAt = Date.now() + 9 * 24 * 3600 * 1000; // 9 days
+  console.error('Shiprocket authentication attempt failed safely.');
+  throw lastErr || new Error('Authentication failed');
+}
 
-  await db.collection('system').doc('shiprocket_auth').set({
-    token,
-    expiresAt,
-    updatedAt: admin.firestore.FieldValue.serverTimestamp(),
-  }, { merge: true });
+/**
+ * Robust HTTP client for Shiprocket external REST API:
+ * Handles automatic token injection, timeout (15s), controlled retry, and 401 re-authentication.
+ */
+async function callShiprocketApi(endpoint, options = {}, retryCount = 1) {
+  let token = await getShiprocketToken();
+  const url = endpoint.startsWith('http') ? endpoint : `${SHIPROCKET_API_BASE}${endpoint}`;
 
-  return token;
+  const headers = {
+    'Content-Type': 'application/json',
+    Authorization: `Bearer ${token}`,
+    ...(options.headers || {}),
+  };
+
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), 15000);
+
+  try {
+    const response = await fetch(url, {
+      ...options,
+      headers,
+      signal: controller.signal,
+    });
+    clearTimeout(timeoutId);
+
+    if (response.status === 401 && retryCount > 0) {
+      console.warn('Shiprocket API returned 401. Re-authenticating and retrying...');
+      token = await getShiprocketToken(true);
+      headers.Authorization = `Bearer ${token}`;
+      return await callShiprocketApi(endpoint, { ...options, headers }, retryCount - 1);
+    }
+
+    return response;
+  } catch (err) {
+    clearTimeout(timeoutId);
+    if (retryCount > 0 && (err.name === 'AbortError' || err.code === 'ECONNRESET')) {
+      console.warn('Shiprocket API network timeout, retrying once...');
+      await new Promise((r) => setTimeout(r, 1000));
+      return await callShiprocketApi(endpoint, options, retryCount - 1);
+    }
+    throw err;
+  }
 }
 
 /**
@@ -1136,7 +2933,7 @@ async function getShiprocketToken(forceRefresh = false) {
  * 3. SHIPROCKET PINCODE SERVICEABILITY & RATE CALCULATION
  * =========================================================================
  */
-exports.shiprocketCheckServiceability = functions.https.onRequest((req, res) => {
+exports.shiprocketCheckServiceability = shiprocketWithSecrets.https.onRequest((req, res) => {
   cors(req, res, async () => {
     try {
       const pickupPincode = (req.body.pickup_postcode || req.query.pickup_postcode || '410501').toString().trim();
@@ -1444,7 +3241,7 @@ async function createShiprocketShipmentHelper(orderId, order, options = {}) {
  * 4. SHIPROCKET CREATE SHIPMENT ORDER
  * =========================================================================
  */
-exports.shiprocketCreateShipment = functions.https.onRequest((req, res) => {
+exports.shiprocketCreateShipment = shiprocketWithSecrets.https.onRequest((req, res) => {
   cors(req, res, async () => {
     if (req.method !== 'POST') {
       return res.status(405).json({ error: 'Method Not Allowed' });
@@ -1499,7 +3296,7 @@ exports.shiprocketCreateShipment = functions.https.onRequest((req, res) => {
  * 5. SHIPROCKET AWB GENERATION
  * =========================================================================
  */
-exports.shiprocketGenerateAwb = functions.https.onRequest((req, res) => {
+exports.shiprocketGenerateAwb = shiprocketWithSecrets.https.onRequest((req, res) => {
   cors(req, res, async () => {
     if (req.method !== 'POST') {
       return res.status(405).json({ error: 'Method Not Allowed' });
@@ -1623,7 +3420,7 @@ exports.shiprocketGenerateAwb = functions.https.onRequest((req, res) => {
  * 6. SHIPROCKET PICKUP SCHEDULING
  * =========================================================================
  */
-exports.shiprocketSchedulePickup = functions.https.onRequest((req, res) => {
+exports.shiprocketSchedulePickup = shiprocketWithSecrets.https.onRequest((req, res) => {
   cors(req, res, async () => {
     if (req.method !== 'POST') {
       return res.status(405).json({ error: 'Method Not Allowed' });
@@ -1734,7 +3531,7 @@ exports.shiprocketSchedulePickup = functions.https.onRequest((req, res) => {
  * 7. SHIPROCKET LABEL & MANIFEST GENERATION
  * =========================================================================
  */
-exports.shiprocketGenerateLabel = functions.https.onRequest((req, res) => {
+exports.shiprocketGenerateLabel = shiprocketWithSecrets.https.onRequest((req, res) => {
   cors(req, res, async () => {
     if (req.method !== 'POST') {
       return res.status(405).json({ error: 'Method Not Allowed' });
@@ -1832,7 +3629,7 @@ exports.shiprocketGenerateLabel = functions.https.onRequest((req, res) => {
  * 8. SHIPROCKET SHIPMENT CANCELLATION
  * =========================================================================
  */
-exports.shiprocketCancelShipment = functions.https.onRequest((req, res) => {
+exports.shiprocketCancelShipment = shiprocketWithSecrets.https.onRequest((req, res) => {
   cors(req, res, async () => {
     if (req.method !== 'POST') {
       return res.status(405).json({ error: 'Method Not Allowed' });
@@ -1913,7 +3710,7 @@ exports.shiprocketCancelShipment = functions.https.onRequest((req, res) => {
  * 9. SHIPROCKET TRACKING & STATUS REFRESH
  * =========================================================================
  */
-exports.shiprocketTrackShipment = functions.https.onRequest((req, res) => {
+exports.shiprocketTrackShipment = shiprocketWithSecrets.https.onRequest((req, res) => {
   cors(req, res, async () => {
     try {
       const awb = req.body.awb || req.query.awb;
@@ -2012,26 +3809,35 @@ exports.shiprocketTrackShipment = functions.https.onRequest((req, res) => {
 
 /**
  * =========================================================================
- * 10. SHIPROCKET INCOMING WEBHOOK LISTENER
+ * 10. SHIPROCKET INCOMING WEBHOOK LISTENER (logisticsEvents)
  * =========================================================================
  */
-exports.shiprocketWebhook = functions.https.onRequest((req, res) => {
+exports.logisticsEvents = webhookWithSecret.https.onRequest((req, res) => {
   cors(req, res, async () => {
     if (req.method !== 'POST') {
-      return res.status(405).send('Method Not Allowed');
+      return res.status(405).json({ error: 'Method Not Allowed' });
     }
 
     try {
-      // Validate x-api-key header if SHIPROCKET_WEBHOOK_SECRET is configured
-      const configuredSecret = process.env.SHIPROCKET_WEBHOOK_SECRET;
+      // Validate x-api-key header using constant-time comparison against Secret Manager
+      const configuredSecret = await getShiprocketWebhookSecret();
       if (configuredSecret) {
         const incomingKey = req.headers['x-api-key'] || req.headers['authorization'];
-        if (incomingKey !== configuredSecret && incomingKey !== `Bearer ${configuredSecret}`) {
+        const isValid = 
+          timingSafeCompare(incomingKey, configuredSecret) ||
+          timingSafeCompare(incomingKey, `Bearer ${configuredSecret}`);
+
+        if (!isValid) {
+          console.warn('logisticsEvents rejected: Invalid or missing x-api-key header');
           return res.status(401).json({ error: 'Unauthorized: Invalid x-api-key header' });
         }
       }
 
       const payload = req.body;
+      if (!payload || typeof payload !== 'object') {
+        return res.status(400).json({ error: 'Invalid JSON payload' });
+      }
+
       const awb = payload.awb || payload.awb_code;
       const shipmentId = payload.shipment_id;
       const currentStatusRaw = payload.current_status || payload.status;
@@ -2048,7 +3854,7 @@ exports.shiprocketWebhook = functions.https.onRequest((req, res) => {
         mappedStatus = 'Shipment Booked';
       } else if (rawLower.includes('pickup scheduled') || rawLower.includes('pickup queued')) {
         mappedStatus = 'Pickup Scheduled';
-      } else if (rawLower.includes('picked up')) {
+      } else if (rawLower.includes('picked up') || rawLower.includes('pickup done')) {
         mappedStatus = 'Picked Up';
       } else if (rawLower.includes('out for delivery')) {
         mappedStatus = 'Out for Delivery';
@@ -2064,7 +3870,7 @@ exports.shiprocketWebhook = functions.https.onRequest((req, res) => {
 
       let q = db.collection('shipments').limit(1);
       if (awb) {
-        q = q.where('awbCode', '==', awb);
+        q = q.where('awbCode', '==', String(awb).trim());
       } else if (shipmentId) {
         q = q.where('shiprocketShipmentId', '==', shipmentId);
       }
@@ -2074,8 +3880,9 @@ exports.shiprocketWebhook = functions.https.onRequest((req, res) => {
         const shipDoc = snap.docs[0];
         const shipData = shipDoc.data();
 
-        const scanActivity = payload.scans?.[0]?.activity || `Status update: ${mappedStatus}`;
-        const scanLocation = payload.scans?.[0]?.location || 'In Transit Hub';
+        const scanActivity = payload.scans?.[0]?.activity || payload.activity || `Status update: ${mappedStatus}`;
+        const scanLocation = payload.scans?.[0]?.location || payload.location || 'In Transit Hub';
+        const scanDate = payload.scans?.[0]?.date || payload.current_timestamp || new Date().toISOString();
 
         // Deduplication: Avoid recording redundant identical status & activity scans
         const isDuplicateScan = (shipData.history || []).some(
@@ -2087,9 +3894,13 @@ exports.shiprocketWebhook = functions.https.onRequest((req, res) => {
           updatedAt: admin.firestore.FieldValue.serverTimestamp(),
         };
 
+        if (payload.etd || payload.expected_date) {
+          updateData.estimatedDeliveryDate = payload.etd || payload.expected_date;
+        }
+
         if (!isDuplicateScan) {
           updateData.history = admin.firestore.FieldValue.arrayUnion({
-            date: new Date().toISOString(),
+            date: scanDate,
             status: mappedStatus,
             activity: scanActivity,
             location: scanLocation,
@@ -2098,13 +3909,18 @@ exports.shiprocketWebhook = functions.https.onRequest((req, res) => {
 
         await shipDoc.ref.update(updateData);
 
+        // Update order shipping status ONLY (Strict Rule: NEVER touch paymentStatus)
         if (shipData.internalOrderId) {
           const orderUpdates = {
             shippingStatus: mappedStatus,
             updatedAt: admin.firestore.FieldValue.serverTimestamp(),
           };
+          if (payload.etd || payload.expected_date) {
+            orderUpdates.estimatedDeliveryDate = payload.etd || payload.expected_date;
+          }
           if (mappedStatus === 'Delivered') {
             orderUpdates.status = 'Completed';
+            orderUpdates.deliveredAt = new Date().toISOString();
           }
           await db.collection('orders').doc(shipData.internalOrderId).update(orderUpdates);
         }
@@ -2112,8 +3928,326 @@ exports.shiprocketWebhook = functions.https.onRequest((req, res) => {
 
       return res.status(200).json({ status: 'success', processed: true });
     } catch (error) {
-      console.error('Webhook error:', error);
-      return res.status(500).json({ error: error.message });
+      console.error('Webhook error in logisticsEvents:', error);
+      return res.status(500).json({ error: error.message || 'Webhook processing failed' });
+    }
+  });
+});
+
+// Backward-compatible alias for existing configurations
+exports.shiprocketWebhook = exports.logisticsEvents;
+
+/**
+ * =========================================================================
+ * 9. PRODUCT META TAGS & OPEN GRAPH SSR FOR META ADS & SOCIAL CRAWLERS
+ * =========================================================================
+ * Serves optimized Open Graph, Twitter Cards, and JSON-LD structured data
+ * to Meta Ads crawlers (Facebook, Instagram, WhatsApp, Twitter, Googlebot).
+ * For regular human visitors, smoothly lands them on the dedicated product route.
+ */
+exports.productMetaServer = functions.https.onRequest((req, res) => {
+  cors(req, res, async () => {
+    try {
+      // Extract slug from URL path (e.g. /product/goldmedal-3-x-1-spike-guard or /p/abc)
+      const pathParts = req.path.split('/').filter(Boolean);
+      const slugOrId = pathParts.length > 1 ? pathParts[1] : (req.query.slug || req.query.id);
+
+      if (!slugOrId) {
+        return res.redirect(301, '/shop');
+      }
+
+      const cleanSlug = String(slugOrId).trim().toLowerCase();
+
+      // Query Firestore for product by slug or id
+      let product = null;
+      const snap = await db.collection('products').where('slug', '==', cleanSlug).limit(1).get();
+      if (!snap.empty) {
+        product = { id: snap.docs[0].id, ...snap.docs[0].data() };
+      } else {
+        // Fallback by ID
+        const directDoc = await db.collection('products').doc(cleanSlug).get();
+        if (directDoc.exists) {
+          product = { id: directDoc.id, ...directDoc.data() };
+        }
+      }
+
+      const userAgent = (req.get('user-agent') || '').toLowerCase();
+      const isCrawler =
+        userAgent.includes('facebookexternalhit') ||
+        userAgent.includes('facebot') ||
+        userAgent.includes('whatsapp') ||
+        userAgent.includes('twitterbot') ||
+        userAgent.includes('instagram') ||
+        userAgent.includes('linkedinbot') ||
+        userAgent.includes('telegrambot') ||
+        userAgent.includes('pinterest') ||
+        userAgent.includes('googlebot') ||
+        userAgent.includes('bingbot');
+
+      // If product not found OR hidden/OFF from customer website
+      const prodStatusLower = product ? String(product.status || '').trim().toLowerCase() : '';
+      const isHiddenFromStore =
+        !product ||
+        prodStatusLower === 'inactive' ||
+        prodStatusLower === 'draft' ||
+        (product.isActive === false && prodStatusLower !== 'out_of_stock');
+
+      if (isHiddenFromStore) {
+        if (isCrawler || product) {
+          return res.status(404).send(`
+            <!DOCTYPE html>
+            <html>
+            <head>
+              <meta name="robots" content="noindex, nofollow">
+              <title>${product ? 'Product Unavailable' : 'Product Not Found'} | Atharv Electrical</title>
+            </head>
+            <body style="font-family: system-ui, sans-serif; padding: 32px; text-align: center;">
+              <h1>${product ? 'This product is currently unavailable.' : 'Product Not Found'}</h1>
+              <p>Visit <a href="https://atharvelectrical.com/shop">Atharv Electrical</a></p>
+            </body>
+            </html>
+          `);
+        }
+        return res.redirect(302, '/shop');
+      }
+
+      const title = `${product.name} | Atharv Electrical Chakan`;
+      const description = (product.shortDescription || product.description || `Buy genuine ${product.name} at Atharv Electrical Chakan. Best price and manufacturer warranty.`).replace(/"/g, '&quot;');
+      const image = product.mainImage || (product.images && product.images[0]) || 'https://atharvelectrical.com/assets/images/hero_fan_bldc_1790620359971.webp';
+      const canonicalUrl = `https://atharvelectrical.com/product/${product.slug || product.id}`;
+      const price = Number(product.sellingPrice || product.price || product.mrp || 0);
+      const inStock = (product.stock || 0) > 0;
+
+      const html = `<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <title>${title}</title>
+  <meta name="description" content="${description}">
+  <link rel="canonical" href="${canonicalUrl}">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+
+  <!-- Open Graph / Meta Ads / WhatsApp / Facebook -->
+  <meta property="og:type" content="product">
+  <meta property="og:site_name" content="Atharv Electrical">
+  <meta property="og:title" content="${title}">
+  <meta property="og:description" content="${description}">
+  <meta property="og:image" content="${image}">
+  <meta property="og:image:alt" content="${product.name}">
+  <meta property="og:url" content="${canonicalUrl}">
+  <meta property="product:price:amount" content="${price}">
+  <meta property="product:price:currency" content="INR">
+  <meta property="product:availability" content="${inStock ? 'in stock' : 'out of stock'}">
+  <meta property="product:condition" content="new">
+  <meta property="product:retailer_item_id" content="${product.sku || product.id}">
+
+  <!-- Twitter Card -->
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="${title}">
+  <meta name="twitter:description" content="${description}">
+  <meta name="twitter:image" content="${image}">
+
+  <!-- JSON-LD Product Schema for Google Search & Meta -->
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org/",
+    "@type": "Product",
+    "name": "${product.name.replace(/"/g, '\\"')}",
+    "image": ["${image}"],
+    "description": "${description.replace(/"/g, '\\"')}",
+    "sku": "${product.sku || product.id}",
+    "brand": {
+      "@type": "Brand",
+      "name": "${product.brand || 'Atharv Electrical'}"
+    },
+    "offers": {
+      "@type": "Offer",
+      "url": "${canonicalUrl}",
+      "priceCurrency": "INR",
+      "price": "${price}",
+      "availability": "${inStock ? 'https://schema.org/InStock' : 'https://schema.org/OutOfStock'}",
+      "itemCondition": "https://schema.org/NewCondition",
+      "seller": {
+        "@type": "Organization",
+        "name": "Atharv Electrical"
+      }
+    }
+  }
+  </script>
+
+  <!-- Instant Browser Redirect to Client SPA Route for Humans -->
+  <script>
+    if (!window.navigator.userAgent.match(/facebookexternalhit|whatsapp|facebot|twitterbot|pinterest|googlebot|bingbot/i)) {
+      window.location.replace("${canonicalUrl}");
+    }
+  </script>
+</head>
+<body style="font-family: system-ui, -apple-system, sans-serif; padding: 20px; text-align: center; color: #171717;">
+  <h1>${product.name}</h1>
+  <p>${description}</p>
+  <img src="${image}" alt="${product.name}" style="max-width: 320px; height: auto; border-radius: 12px; margin: 16px 0;" />
+  <p style="font-size: 20px; font-weight: bold; color: #FF6A00;">₹${price.toLocaleString('en-IN')}</p>
+  <p><a href="${canonicalUrl}" style="display: inline-block; padding: 10px 20px; background: #FF6A00; color: #fff; text-decoration: none; border-radius: 8px; font-weight: bold;">View Product on Atharv Electrical</a></p>
+</body>
+</html>`;
+
+      res.set('Cache-Control', 'public, max-age=1800, s-maxage=3600');
+      return res.status(200).send(html);
+    } catch (err) {
+      console.error('Error in productMetaServer:', err);
+      return res.redirect(302, '/shop');
+    }
+  });
+});
+
+/**
+ * =========================================================================
+ * 7. ADMIN ORDER NOTIFICATION TRIGGERS & AUTHORIZED TEST PUSH
+ * =========================================================================
+ */
+
+exports.onOrderConfirmedNotifyAdmin = functions.firestore
+  .document('orders/{orderId}')
+  .onWrite(async (change, context) => {
+    const orderId = context.params.orderId;
+    if (!change.after.exists) return null;
+
+    const beforeData = change.before.exists ? change.before.data() : null;
+    const afterData = change.after.data();
+
+    const wasEligible = beforeData ? isOrderConfirmedAndPaidServer(beforeData) : false;
+    const isNowEligible = isOrderConfirmedAndPaidServer(afterData);
+
+    // Trigger ONLY on fresh transition to confirmed/paid state; ignore updates to already-confirmed orders or failed/pending states
+    if (wasEligible || !isNowEligible) {
+      return null;
+    }
+
+    // Prevent historical/backfill notifications if an old order (>24h) is newly inserted
+    if (!beforeData && afterData.createdAt) {
+      const createdMs = new Date(afterData.createdAt).getTime();
+      if (!isNaN(createdMs) && Date.now() - createdMs > 24 * 60 * 60 * 1000) {
+        return null;
+      }
+    }
+
+    try {
+      await dispatchConfirmedOrderNotifications(orderId, afterData, 'firestoreOrderTrigger');
+    } catch (err) {
+      console.error(`onOrderConfirmedNotifyAdmin error for ${orderId}:`, err);
+    }
+    return null;
+  });
+
+exports.onAdminNotificationCreated = functions.firestore
+  .document('notifications/{notifId}')
+  .onCreate(async (snap, context) => {
+    const notifId = context.params.notifId;
+    const notifData = snap.data() || {};
+
+    // Confirmed order pushes are dispatched atomically by dispatchConfirmedOrderNotifications
+    if (String(notifId).startsWith('order_confirmed_')) {
+      return null;
+    }
+
+    // Ignore historical notifications (>24h old)
+    if (notifData.timestamp) {
+      const tsMs = new Date(notifData.timestamp).getTime();
+      if (!isNaN(tsMs) && Date.now() - tsMs > 24 * 60 * 60 * 1000) {
+        return null;
+      }
+    }
+
+    const lockRef = db.collection('notification_push_events').doc(String(notifId));
+    const claimed = await db.runTransaction(async (tx) => {
+      const existing = await tx.get(lockRef);
+      if (existing.exists) return false;
+      tx.set(lockRef, {
+        notifId: String(notifId),
+        type: String(notifData.type || 'alert'),
+        claimedAt: admin.firestore.FieldValue.serverTimestamp(),
+      });
+      return true;
+    });
+
+    if (!claimed) return null;
+
+    let clickUrl = '/admin/notifications';
+    if (notifData.relatedType === 'order' && notifData.relatedId) {
+      if (notifData.type === 'order_cancelled' || notifData.type === 'refund_requested') {
+        clickUrl = '/admin/cancellations';
+      } else {
+        clickUrl = `/admin/orders?orderId=${encodeURIComponent(String(notifData.relatedId))}`;
+      }
+    } else if (notifData.relatedType === 'product' || notifData.type === 'low_stock' || notifData.type === 'out_of_stock') {
+      clickUrl = '/admin/inventory';
+    } else if (notifData.relatedType === 'customer') {
+      clickUrl = '/admin/crm';
+    }
+
+    try {
+      const pushSummary = await sendPushToAdminDevices({
+        title: String(notifData.title || 'New Business Alert'),
+        body: String(notifData.description || 'Check Business Notification Centre for details.'),
+        notifId: String(notifId),
+        orderId: notifData.relatedType === 'order' ? String(notifData.relatedId || '') : '',
+        orderNumber: String(notifData.orderNumber || ''),
+        amount: notifData.amount ? String(notifData.amount) : '',
+        timestamp: String(notifData.timestamp || new Date().toISOString()),
+        clickUrl,
+        tag: `ae-notif-${notifId}`,
+        icon: '/assets/images/hero_fan_bldc_1790620359971.webp',
+        badge: '/assets/images/hero_fan_bldc_1790620359971.webp',
+      });
+      await lockRef.update({ ...pushSummary, completedAt: admin.firestore.FieldValue.serverTimestamp() });
+    } catch (err) {
+      console.warn(`onAdminNotificationCreated push note for ${notifId}:`, err.message);
+    }
+
+    return null;
+  });
+
+exports.sendAdminTestPushNotification = functions.https.onRequest((req, res) => {
+  cors(req, res, async () => {
+    if (req.method !== 'POST') {
+      return res.status(405).json({ error: 'Method Not Allowed' });
+    }
+
+    try {
+      await verifyAdminAuth(req);
+      const { deviceId } = req.body || {};
+      const nowIso = new Date().toISOString();
+      const testOrderNumber = 'TEST-ALERT';
+
+      const result = await sendPushToAdminDevices(
+        {
+          title: 'New Order Received! (Admin Test)',
+          body: `Order #${testOrderNumber} – ₹5,200`,
+          orderId: '',
+          orderNumber: testOrderNumber,
+          amount: '5200',
+          amountFormatted: '₹5,200',
+          timestamp: nowIso,
+          clickUrl: '/admin/orders',
+          tag: `ae-admin-test-${Date.now()}`,
+          icon: '/assets/images/hero_fan_bldc_1790620359971.webp',
+          badge: '/assets/images/hero_fan_bldc_1790620359971.webp',
+          isTest: 'true',
+        },
+        { targetDeviceId: deviceId }
+      );
+
+      return res.status(200).json({
+        success: true,
+        ...result,
+        message:
+          result.totalTargets === 0
+            ? 'No active Admin device tokens registered yet.'
+            : `Test notification sent to ${result.sentCount}/${result.totalTargets} registered Admin device(s).`,
+      });
+    } catch (err) {
+      const status = err.status || (String(err.message || '').includes('Unauthorized') ? 401 : 500);
+      return res.status(status).json({ error: err.message || 'Failed to send test push notification' });
     }
   });
 });

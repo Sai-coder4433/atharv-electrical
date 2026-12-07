@@ -1,12 +1,16 @@
 import React from 'react';
 import { ArrowRight, ShieldCheck, Zap, Award } from 'lucide-react';
 import { useApp } from '../../context/AppContext';
+import { isProductActiveForCustomer } from '../../utils/pricing';
 
 export const BrandsView: React.FC = () => {
-  const { setSelectedBrand, setSelectedCategory, setCustomerView } = useApp();
+  const { brands, products, setSelectedBrand, setSelectedCategory, setCustomerView } = useApp();
 
-  const handleSelectBrand = (brand: 'ORIENT' | 'Goldmedal') => {
-    setSelectedBrand(brand);
+  const activeBrands = brands.filter((b) => b.isActive !== false);
+  const activeProducts = products.filter((p) => isProductActiveForCustomer(p));
+
+  const handleSelectBrand = (brandName: string) => {
+    setSelectedBrand(brandName);
     setSelectedCategory(null);
     setCustomerView('shop');
   };
@@ -22,112 +26,93 @@ export const BrandsView: React.FC = () => {
           Partnered with India's Most Trusted Electrical Brands
         </h1>
         <p className="text-xs sm:text-sm text-[#666666] mt-2 font-medium">
-          ATHARV ELECTRICAL is an official channel dealer for ORIENT Electric and Goldmedal Electricals. All products include original manufacturer warranty cards.
+          ATHARV ELECTRICAL is an official authorized channel dealer for leading electrical and lighting brands. All products include original manufacturer warranty cards.
         </p>
       </div>
 
-      <div className="grid grid-cols-1 md:grid-cols-2 gap-8">
-        {/* Brand 1: ORIENT Electric */}
-        <div className="bg-white rounded-2xl border border-[#EAEAEA] p-6 sm:p-8 shadow-xs hover:border-[#FFB000] transition-colors flex flex-col justify-between">
-          <div>
-            <div className="flex items-center justify-between pb-4 border-b border-[#EAEAEA]">
-              <div className="flex items-center gap-3">
-                <div className="w-12 h-12 rounded-xl bg-[#F8F8F7] border border-[#EAEAEA] flex items-center justify-center font-heading font-black text-lg text-[#171717]">
-                  OR
-                </div>
-                <div>
-                  <h2 className="font-heading text-xl font-bold text-[#171717]">
-                    ORIENT Electric
-                  </h2>
-                  <span className="text-xs font-semibold text-[#168A45] flex items-center gap-1">
-                    <ShieldCheck className="w-3.5 h-3.5" />
-                    Authorized Dealer Channel
+      <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-8">
+        {activeBrands.map((brand) => {
+          const displayTitle =
+            brand.id === 'orient'
+              ? 'ORIENT Electric'
+              : brand.id === 'goldmedal'
+              ? 'Goldmedal Systems'
+              : brand.id === 'pride-lighting'
+              ? 'PRIDE'
+              : brand.name;
+          const initials = brand.name
+            .split(/\s+/)
+            .map((w) => w[0])
+            .join('')
+            .slice(0, 2)
+            .toUpperCase();
+          const brandProductCount = activeProducts.filter(
+            (p) =>
+              p.brand?.toLowerCase() === brand.name?.toLowerCase() ||
+              p.brandId?.toLowerCase() === brand.id?.toLowerCase()
+          ).length;
+
+          return (
+            <div
+              key={brand.id}
+              className="bg-white rounded-2xl border border-[#EAEAEA] p-6 sm:p-8 shadow-xs hover:border-[#FFB000] transition-colors flex flex-col justify-between"
+            >
+              <div>
+                <div className="flex items-center justify-between pb-4 border-b border-[#EAEAEA] gap-3">
+                  <div className="flex items-center gap-3 min-w-0">
+                    <div className="w-12 h-12 rounded-xl bg-[#F8F8F7] border border-[#EAEAEA] flex items-center justify-center font-heading font-black text-lg text-[#171717] overflow-hidden p-1.5 shrink-0">
+                      {brand.logoUrl ? (
+                        <img src={brand.logoUrl} alt={brand.name} className="w-full h-full object-contain" />
+                      ) : (
+                        <span>{initials}</span>
+                      )}
+                    </div>
+                    <div className="min-w-0">
+                      <h2 className="font-heading text-xl font-bold text-[#171717] truncate">
+                        {displayTitle}
+                      </h2>
+                      <span className="text-xs font-semibold text-[#168A45] flex items-center gap-1">
+                        <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
+                        <span>Official Authorized Channel</span>
+                      </span>
+                    </div>
+                  </div>
+                  <span className="text-[11px] bg-[#FFF3E6] text-[#FF6A00] font-bold px-2.5 py-1 rounded-full shrink-0">
+                    Official
                   </span>
                 </div>
-              </div>
-              <span className="text-xs bg-[#FFF3E6] text-[#FF6A00] font-bold px-2.5 py-1 rounded-full">
-                Fans & Ventilation
-              </span>
-            </div>
 
-            <p className="text-xs text-[#666666] mt-4 leading-relaxed">
-              Orient Electric is an Indian pioneer in high-speed and BLDC ceiling fans, decorative aerodynamic fans, exhaust units, and domestic appliances. Engineered for whisper-quiet performance and maximum tropical airflow.
-            </p>
+                <p className="text-xs text-[#666666] mt-4 leading-relaxed">
+                  {brand.description || 'Official authorized electrical brand partner with manufacturer warranty.'}
+                </p>
 
-            <div className="mt-5 space-y-2 text-xs text-[#171717]">
-              <div className="flex items-center gap-2">
-                <Zap className="w-4 h-4 text-[#FF6A00]" />
-                <span>BEE 5-Star Energy Saver BLDC Motors</span>
-              </div>
-              <div className="flex items-center gap-2">
-                <Award className="w-4 h-4 text-[#FF6A00]" />
-                <span>Up to 3 Years Comprehensive On-Site Warranty</span>
-              </div>
-            </div>
-          </div>
-
-          <div className="mt-8 pt-4 border-t border-[#EAEAEA] flex items-center justify-between">
-            <span className="text-xs text-[#929292]">Browse 15+ demo fans</span>
-            <button
-              onClick={() => handleSelectBrand('ORIENT')}
-              className="px-5 py-2.5 rounded-xl text-white font-bold text-xs bg-atharvay-gradient shadow-xs flex items-center gap-1.5"
-            >
-              <span>Explore ORIENT Catalog</span>
-              <ArrowRight className="w-4 h-4" />
-            </button>
-          </div>
-        </div>
-
-        {/* Brand 2: Goldmedal Electricals */}
-        <div className="bg-white rounded-2xl border border-[#EAEAEA] p-6 sm:p-8 shadow-xs hover:border-[#FFB000] transition-colors flex flex-col justify-between">
-          <div>
-            <div className="flex items-center justify-between pb-4 border-b border-[#EAEAEA]">
-              <div className="flex items-center gap-3">
-                <div className="w-12 h-12 rounded-xl bg-[#F8F8F7] border border-[#EAEAEA] flex items-center justify-center font-heading font-black text-lg text-[#171717]">
-                  GM
-                </div>
-                <div>
-                  <h2 className="font-heading text-xl font-bold text-[#171717]">
-                    Goldmedal Systems
-                  </h2>
-                  <span className="text-xs font-semibold text-[#168A45] flex items-center gap-1">
-                    <ShieldCheck className="w-3.5 h-3.5" />
-                    Authorized Dealer Channel
-                  </span>
+                <div className="mt-5 space-y-2 text-xs text-[#171717]">
+                  <div className="flex items-center gap-2">
+                    <Zap className="w-4 h-4 text-[#FF6A00]" />
+                    <span>100% Genuine BIS / ISI Certified Products</span>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <Award className="w-4 h-4 text-[#FF6A00]" />
+                    <span>Original Manufacturer Warranty &amp; GST Invoicing</span>
+                  </div>
                 </div>
               </div>
-              <span className="text-xs bg-[#FFF3E6] text-[#FF6A00] font-bold px-2.5 py-1 rounded-full">
-                Lighting & Switches
-              </span>
-            </div>
 
-            <p className="text-xs text-[#666666] mt-4 leading-relaxed">
-              Goldmedal is celebrated for award-winning modular switch designs, feather-touch acoustic switches, child-safe sockets, architectural LED panels, and robust circuit breakers designed for Indian home electrical requirements.
-            </p>
-
-            <div className="mt-5 space-y-2 text-xs text-[#171717]">
-              <div className="flex items-center gap-2">
-                <Zap className="w-4 h-4 text-[#FF6A00]" />
-                <span>High Surge 4kV & 5kV Protected LED Panels</span>
-              </div>
-              <div className="flex items-center gap-2">
-                <Award className="w-4 h-4 text-[#FF6A00]" />
-                <span>10 Years Mechanical Guarantee on Switches</span>
+              <div className="mt-8 pt-4 border-t border-[#EAEAEA] flex items-center justify-between">
+                <span className="text-xs text-[#929292]">
+                  {brandProductCount} active product{brandProductCount === 1 ? '' : 's'}
+                </span>
+                <button
+                  onClick={() => handleSelectBrand(brand.name)}
+                  className="px-5 py-2.5 rounded-xl text-white font-bold text-xs bg-atharvay-gradient shadow-xs flex items-center gap-1.5"
+                >
+                  <span>Explore {brand.id === 'pride-lighting' ? 'PRIDE' : brand.name}</span>
+                  <ArrowRight className="w-4 h-4" />
+                </button>
               </div>
             </div>
-          </div>
-
-          <div className="mt-8 pt-4 border-t border-[#EAEAEA] flex items-center justify-between">
-            <span className="text-xs text-[#929292]">Browse 20+ demo electricals</span>
-            <button
-              onClick={() => handleSelectBrand('Goldmedal')}
-              className="px-5 py-2.5 rounded-xl text-white font-bold text-xs bg-atharvay-gradient shadow-xs flex items-center gap-1.5"
-            >
-              <span>Explore Goldmedal Catalog</span>
-              <ArrowRight className="w-4 h-4" />
-            </button>
-          </div>
-        </div>
+          );
+        })}
       </div>
     </div>
   );

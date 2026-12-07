@@ -1,4 +1,5 @@
 import { Product, Order } from '../types';
+import { isProductActiveForCustomer } from './pricing';
 
 export interface RecommendationScore {
   product: Product;
@@ -44,6 +45,7 @@ export function getRecommendedProducts(
 
   for (const candidate of allProducts) {
     if (candidate.id === currentProduct.id) continue;
+    if (!isProductActiveForCustomer(candidate)) continue;
     if (candidate.status === 'out_of_stock' || (candidate.stock !== undefined && candidate.stock <= 0)) {
       continue;
     }
@@ -134,7 +136,10 @@ export function getFrequentlyBoughtTogether(
   }
 
   const candidates = allProducts.filter(
-    (p) => p.id !== currentProduct.id && (p.stock === undefined || p.stock > 0)
+    (p) =>
+      p.id !== currentProduct.id &&
+      isProductActiveForCustomer(p) &&
+      (p.stock === undefined || p.stock > 0)
   );
 
   const scored = candidates.map((p) => {

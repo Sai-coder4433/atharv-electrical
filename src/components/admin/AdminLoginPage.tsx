@@ -2,12 +2,26 @@ import React, { useState, useEffect } from 'react';
 import { Lock, Mail, Eye, EyeOff, ShieldCheck, ArrowLeft, AlertCircle, CheckCircle2, Loader2 } from 'lucide-react';
 import { useApp } from '../../context/AppContext';
 import { Logo } from '../common/Logo';
-import { useNavigate } from 'react-router-dom';
+import { useNavigate, useLocation } from 'react-router-dom';
 import { sendAdminPasswordReset } from '../../firebase/services';
 
 export const AdminLoginPage: React.FC = () => {
-  const { authUser, authLoading, login, showToast } = useApp();
+  const { authUser, authLoading, login, logout, showToast } = useApp();
   const navigate = useNavigate();
+  const location = useLocation();
+
+  const getPostLoginTarget = (): string => {
+    const params = new URLSearchParams(location.search);
+    const redirectParam = params.get('redirect') || (location.state as any)?.from || '';
+    if (
+      typeof redirectParam === 'string' &&
+      redirectParam.startsWith('/admin') &&
+      !redirectParam.startsWith('/admin/login')
+    ) {
+      return redirectParam;
+    }
+    return '/admin/dashboard';
+  };
 
   const [email, setEmail] = useState('atharvelectricals@gmail.com');
   const [password, setPassword] = useState('');
@@ -17,12 +31,12 @@ export const AdminLoginPage: React.FC = () => {
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [resetSuccess, setResetSuccess] = useState<string | null>(null);
 
-  // If already authenticated with admin claims, redirect immediately to admin dashboard!
+  // If already authenticated with admin claims, redirect immediately to intended admin destination
   useEffect(() => {
     if (!authLoading && authUser?.isAdmin) {
-      navigate('/admin/dashboard', { replace: true });
+      navigate(getPostLoginTarget(), { replace: true });
     }
-  }, [authUser, authLoading, navigate]);
+  }, [authUser, authLoading, navigate, location.search]);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -39,7 +53,7 @@ export const AdminLoginPage: React.FC = () => {
     try {
       const user = await login(cleanEmail, password);
       if (user && user.isAdmin) {
-        navigate('/admin/dashboard', { replace: true });
+        navigate(getPostLoginTarget(), { replace: true });
       } else {
         setErrorMessage('Access Denied: This account does not possess verified administrator privileges.');
         showToast('Access Denied: Administrator privileges required.', 'error');
@@ -111,6 +125,23 @@ export const AdminLoginPage: React.FC = () => {
           <div className="p-3.5 rounded-2xl bg-green-50 border border-green-200 text-green-800 text-xs flex items-start gap-2.5 animate-in fade-in">
             <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5 text-green-600" />
             <span>{resetSuccess}</span>
+          </div>
+        )}
+
+        {/* Notice if already signed in with a non-admin account */}
+        {authUser && !authUser.isAdmin && (
+          <div className="p-3.5 rounded-2xl bg-amber-50 border border-amber-200 text-amber-800 text-xs flex items-center justify-between gap-2">
+            <div>
+              <p className="font-bold">Signed in as {authUser.email || 'Customer'}</p>
+              <p className="text-[11px] text-amber-700">This account lacks admin credentials. Please sign in below.</p>
+            </div>
+            <button
+              type="button"
+              onClick={() => logout()}
+              className="px-2.5 py-1 bg-amber-200 hover:bg-amber-300 text-amber-900 rounded-lg font-bold text-[11px] transition-colors shrink-0"
+            >
+              Sign Out
+            </button>
           </div>
         )}
 

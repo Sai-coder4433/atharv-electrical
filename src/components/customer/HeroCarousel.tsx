@@ -109,6 +109,9 @@ export const HeroCarousel: React.FC = () => {
                 <img
                   src={banner.image}
                   alt={banner.title}
+                  loading={index === 0 ? 'eager' : 'lazy'}
+                  decoding={index === 0 ? 'sync' : 'async'}
+                  fetchPriority={index === 0 ? 'high' : 'auto'}
                   className="w-full h-full object-cover object-right sm:object-center transform transition-transform duration-1000 scale-100"
                 />
                 {/* Soft directional scrim for text legibility - perfectly tuned for mobile & desktop */}

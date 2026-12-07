@@ -25,6 +25,7 @@ import {
   OrderActivityRecord,
   InventoryAdjustmentRecord,
   AdminNotification,
+  CancellationReturnRequestDoc,
 } from '../types';
 import {
   CATEGORIES_DATA,
@@ -39,6 +40,15 @@ import {
   db,
   isFirebaseConfigured,
 } from '../firebase/config';
+import {
+  calculateProductUnitPrice,
+  getReadableColorName,
+  getSafeHexColor,
+  getVariantResolvedDetails,
+  isColorVariant,
+  isProductActiveForCustomer,
+} from '../utils/pricing';
+import { DEFAULT_RETURN_POLICY } from '../utils/returnPolicy';
 import {
   subscribeToAuth,
   loginWithEmail,
@@ -120,6 +130,16 @@ import {
   clearAllFirestoreNotifications,
   saveCustomerInternalNotes,
   sendCustomerPasswordReset,
+  batchUpdateProductOrder,
+  ProductOrderUpdateItem,
+  fetchCustomerOrders,
+  subscribeToCustomerOrders,
+  fetchCancellationReturnRequests,
+  subscribeToCancellationReturnRequests,
+  submitOrderCancellationRequest,
+  submitOrderReturnRequest,
+  adminReviewCancellationReturn,
+  verifyCashfreeRefundStatus,
 } from '../firebase/services';
 
 interface Toast {
@@ -171,6 +191,11 @@ interface AppContextType {
 
   // Data Collections
   products: Product[];
+  isProductsLoading: boolean;
+  isProductsError: boolean;
+  productsErrorMessage: string | null;
+  retryFetchProducts: () => Promise<void>;
+  reorderProducts: (updates: ProductOrderUpdateItem[]) => Promise<void>;
   categories: Category[];
   subcategories: SubcategoryItem[];
   brands: BrandItem[];
@@ -261,9 +286,10 @@ interface AppContextType {
   deleteCoupon: (id: string) => void | Promise<void>;
   moderateReview: (id: string, status: ProductReview['status']) => Promise<void>;
 
-  // Activity Logs & Audit Trail
+  // Activity Logs, Audit Trail & Cancellation / Return Requests
   activityLogs: AdminActivityLog[];
   inventoryAdjustments: InventoryAdjustmentRecord[];
+  cancellationReturnRequests: CancellationReturnRequestDoc[];
   recordAuditLog: (
     log: Omit<AdminActivityLog, 'id' | 'timestamp' | 'actorId' | 'actorName' | 'actorEmail' | 'actorRole'>
   ) => Promise<void>;
@@ -277,8 +303,46 @@ interface AppContextType {
     orderId: string,
     paymentId: string,
     amount: number,
-    reason: string
-  ) => Promise<{ success: boolean; message: string }>;
+    reason: string,
+    dryRun?: boolean
+  ) => Promise<{ success: boolean; message: string; refundStatus?: string }>;
+  requestCancellation: (orderId: string, reason: string, comments?: string) => Promise<{ success: boolean; message: string; cancellationStatus: string }>;
+  requestReturn: (
+    orderId: string,
+    reason: string,
+    description: string,
+    images?: string[],
+    returnItems?: Array<{
+      itemId?: string;
+      productId: string;
+      productName: string;
+      variantLabel?: string;
+      quantity: number;
+      unitPrice: number;
+    }>
+  ) => Promise<{ success: boolean; message: string; returnStatus: string }>;
+  reviewCancellationReturn: (payload: {
+    orderId: string;
+    requestId?: string;
+    action:
+      | 'approve_cancellation'
+      | 'reject_cancellation'
+      | 'approve_return'
+      | 'reject_return'
+      | 'mark_in_transit'
+      | 'mark_received'
+      | 'mark_inspection_pending'
+      | 'approve_refund'
+      | 'add_note';
+    adminNote?: string;
+    rejectionReason?: string;
+    refundAmount?: number;
+    inspectionNotes?: string;
+    inspectionStatus?: 'Pending' | 'Passed' | 'Failed';
+    deductionAmount?: number;
+    deductionReason?: string;
+  }) => Promise<{ success: boolean; message: string }>;
+  verifyRefundStatus: (orderId: string, refundId?: string) => Promise<{ success: boolean; gatewayStatus?: string; refundStatus?: string }>;
 
   // Admin Shipping & Shiprocket Management
   shipments: ShipmentRecord[];
@@ -325,7 +389,7 @@ interface AppContextType {
   cartCount: number;
 }
 
-const AppContext = createContext<AppContextType | undefined>(undefined);
+export const AppContext = createContext<AppContextType | undefined>(undefined);
 
 export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   // Auth state
@@ -378,18 +442,20 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [storeSettings, setStoreSettings] = useState<StoreSettings>(() => {
     try {
       const saved = localStorage.getItem('ae_settings');
-      return saved
-        ? JSON.parse(saved)
-        : {
-            storeName: STORE_LOCATION_DATA.name,
-            tagline: STORE_LOCATION_DATA.tagline,
-            location: STORE_LOCATION_DATA.address,
-            phone: STORE_LOCATION_DATA.phone,
-            whatsapp: STORE_LOCATION_DATA.whatsapp,
-            email: STORE_LOCATION_DATA.email,
-            workingHours: STORE_LOCATION_DATA.workingHours,
-            googleMapsUrl: STORE_LOCATION_DATA.googleMapsUrl,
-          };
+      const parsed = saved ? JSON.parse(saved) : {};
+      return {
+        storeName: STORE_LOCATION_DATA.name,
+        tagline: STORE_LOCATION_DATA.tagline,
+        location: STORE_LOCATION_DATA.address,
+        phone: STORE_LOCATION_DATA.phone,
+        whatsapp: STORE_LOCATION_DATA.whatsapp,
+        email: STORE_LOCATION_DATA.email,
+        workingHours: STORE_LOCATION_DATA.workingHours,
+        googleMapsUrl: STORE_LOCATION_DATA.googleMapsUrl,
+        showGstBreakdownToCustomers: false,
+        returnPolicy: DEFAULT_RETURN_POLICY,
+        ...parsed,
+      };
     } catch {
       return {
         storeName: STORE_LOCATION_DATA.name,
@@ -398,12 +464,33 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         whatsapp: STORE_LOCATION_DATA.whatsapp,
         email: STORE_LOCATION_DATA.email,
         workingHours: STORE_LOCATION_DATA.workingHours,
+        showGstBreakdownToCustomers: false,
+        returnPolicy: DEFAULT_RETURN_POLICY,
       };
     }
   });
 
-  // Products collection (Cloud Firestore is the single source of truth — no fake demo items)
-  const [products, setProducts] = useState<Product[]>([]);
+  // Products collection (Cloud Firestore is the single source of truth — hydrated from local cache for instant 0ms FCP)
+  const [products, setProducts] = useState<Product[]>(() => {
+    try {
+      const cached = localStorage.getItem('ae_products_cache');
+      return cached ? JSON.parse(cached) : [];
+    } catch {
+      return [];
+    }
+  });
+
+  const [isProductsLoading, setIsProductsLoading] = useState<boolean>(() => {
+    try {
+      const cached = localStorage.getItem('ae_products_cache');
+      return !cached || JSON.parse(cached).length === 0;
+    } catch {
+      return true;
+    }
+  });
+
+  const [isProductsError, setIsProductsError] = useState<boolean>(false);
+  const [productsErrorMessage, setProductsErrorMessage] = useState<string | null>(null);
 
   const [categories, setCategories] = useState<Category[]>(() => {
     try {
@@ -459,6 +546,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [reviews, setReviews] = useState<ProductReview[]>([]);
   const [payments, setPayments] = useState<PaymentRecord[]>([]);
   const [checkoutRequests, setCheckoutRequests] = useState<CheckoutRequest[]>([]);
+  const [cancellationReturnRequests, setCancellationReturnRequests] = useState<CancellationReturnRequestDoc[]>([]);
   const [shipments, setShipments] = useState<ShipmentRecord[]>(() => {
     try {
       const saved = localStorage.getItem('ae_shipments');
@@ -661,21 +749,26 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     fetchFirestoreBrands().then((res) => {
       if (res && res.length > 0) setBrands(res);
     });
-    fetchFirestoreProducts().then((res) => {
-      setProducts(res || []);
-    });
-    fetchFirestoreOrders().then((res) => {
-      setOrders(res || []);
-    });
-    fetchFirestoreCustomers().then((res) => {
-      if (res && res.length > 0) setCustomers(res);
-    });
-    fetchFirestoreActivityLogs().then((res) => {
-      setActivityLogs(res || []);
-    });
-    fetchInventoryAdjustments().then((res) => {
-      setInventoryAdjustments(res || []);
-    });
+
+    // Product Fetch with 4-State Lifecycle
+    fetchFirestoreProducts()
+      .then((res) => {
+        if (res && res.length > 0) {
+          setProducts(res);
+          localStorage.setItem('ae_products_cache', JSON.stringify(res));
+        } else if (res && res.length === 0) {
+          setProducts([]);
+        }
+        setIsProductsLoading(false);
+        setIsProductsError(false);
+      })
+      .catch((err) => {
+        console.warn('Initial product fetch error:', err);
+        setIsProductsError(true);
+        setProductsErrorMessage('Products are temporarily unavailable. Please try again.');
+        setIsProductsLoading(false);
+      });
+
     fetchFirestoreCoupons().then((res) => {
       if (res && res.length > 0) setCoupons(res);
     });
@@ -685,22 +778,34 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     fetchFirestoreReviews().then((res) => {
       setReviews(res || []);
     });
-    fetchFirestorePayments().then((res) => {
-      setPayments(res || []);
-    });
     fetchFirestoreSettings().then((res) => {
       if (res) setStoreSettings((prev) => ({ ...prev, ...res }));
     });
-    fetchFirestoreShipments().then((res) => {
-      setShipments(res || []);
-    });
-    fetchFirestoreNotifications().then((res) => {
-      setNotifications(res || []);
-    });
+
+    // Admin-Only Fetch vs Authenticated Customer Order Fetch
+    if (authUser?.isAdmin) {
+      fetchFirestoreOrders().then((res) => setOrders(res || []));
+      fetchFirestoreCustomers().then((res) => { if (res && res.length > 0) setCustomers(res); });
+      fetchFirestoreActivityLogs().then((res) => setActivityLogs(res || []));
+      fetchInventoryAdjustments().then((res) => setInventoryAdjustments(res || []));
+      fetchFirestorePayments().then((res) => setPayments(res || []));
+      fetchFirestoreShipments().then((res) => setShipments(res || []));
+      fetchFirestoreNotifications().then((res) => setNotifications(res || []));
+      fetchCancellationReturnRequests().then((res) => setCancellationReturnRequests(res || []));
+    } else if (authUser?.uid) {
+      fetchCustomerOrders(authUser.uid, authUser.email).then((res) => setOrders(res || []));
+    }
 
     // 2. Real-time Live Database Listeners
     const unsubProducts = subscribeToFirestoreProducts((liveProds) => {
-      setProducts(liveProds || []);
+      if (liveProds) {
+        setProducts(liveProds);
+        setIsProductsLoading(false);
+        setIsProductsError(false);
+        if (liveProds.length > 0) {
+          localStorage.setItem('ae_products_cache', JSON.stringify(liveProds));
+        }
+      }
     });
     const unsubCategories = subscribeToFirestoreCategories((liveCats) => {
       if (liveCats && liveCats.length > 0) setCategories(liveCats);
@@ -710,18 +815,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     });
     const unsubBrands = subscribeToFirestoreBrands((liveBrands) => {
       if (liveBrands && liveBrands.length > 0) setBrands(liveBrands);
-    });
-    const unsubOrders = subscribeToFirestoreOrders((liveOrders) => {
-      setOrders(liveOrders || []);
-    });
-    const unsubCheckoutRequests = subscribeToCheckoutRequests((liveRequests) => {
-      setCheckoutRequests(liveRequests || []);
-    });
-    const unsubCustomers = subscribeToFirestoreCustomers((liveCusts) => {
-      if (liveCusts && liveCusts.length > 0) setCustomers(liveCusts);
-    });
-    const unsubLogs = subscribeToFirestoreActivityLogs((liveLogs) => {
-      setActivityLogs(liveLogs || []);
     });
     const unsubBanners = subscribeToFirestoreBanners((liveBanners) => {
       if (liveBanners && liveBanners.length > 0) setHeroBanners(liveBanners);
@@ -735,12 +828,29 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     const unsubSettings = subscribeToFirestoreSettings((liveSettings) => {
       if (liveSettings) setStoreSettings((prev) => ({ ...prev, ...liveSettings }));
     });
-    const unsubShipments = subscribeToFirestoreShipments((liveShipments) => {
-      setShipments(liveShipments || []);
-    });
-    const unsubNotifs = subscribeToFirestoreNotifications((liveNotifs) => {
-      setNotifications(liveNotifs || []);
-    });
+
+    // Role-scoped Live Listeners
+    let unsubOrders = () => {};
+    let unsubCheckoutRequests = () => {};
+    let unsubCustomers = () => {};
+    let unsubLogs = () => {};
+    let unsubShipments = () => {};
+    let unsubNotifs = () => {};
+    let unsubCancRequests = () => {};
+
+    if (authUser?.isAdmin) {
+      unsubOrders = subscribeToFirestoreOrders((liveOrders) => setOrders(liveOrders || []));
+      unsubCheckoutRequests = subscribeToCheckoutRequests((liveRequests) => setCheckoutRequests(liveRequests || []));
+      unsubCustomers = subscribeToFirestoreCustomers((liveCusts) => { if (liveCusts && liveCusts.length > 0) setCustomers(liveCusts); });
+      unsubLogs = subscribeToFirestoreActivityLogs((liveLogs) => setActivityLogs(liveLogs || []));
+      unsubShipments = subscribeToFirestoreShipments((liveShipments) => setShipments(liveShipments || []));
+      unsubNotifs = subscribeToFirestoreNotifications((liveNotifs) => setNotifications(liveNotifs || []));
+      unsubCancRequests = subscribeToCancellationReturnRequests((liveReqs) => setCancellationReturnRequests(liveReqs || []));
+    } else if (authUser?.uid) {
+      unsubOrders = subscribeToCustomerOrders(authUser.uid, authUser.email, (custOrders) => {
+        setOrders(custOrders || []);
+      });
+    }
 
     return () => {
       unsubProducts();
@@ -757,8 +867,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       unsubShipments();
       unsubNotifs();
       unsubCheckoutRequests();
+      unsubCancRequests();
     };
-  }, []);
+  }, [authUser?.isAdmin, authUser?.uid, authUser?.email]);
 
   // Auth Functions
   const login = async (email: string, pass: string): Promise<AuthUser> => {
@@ -838,8 +949,18 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         appliedCoupon.maxDiscount
       )
     : 0;
-  // Free delivery threshold ₹1,999
-  const cartDeliveryCharge = cartSubtotal > 1999 || cartSubtotal === 0 ? 0 : 99;
+  // Free delivery threshold ₹1,999 OR if any item in cart has Free Delivery enabled by Admin
+  const hasFreeDeliveryProduct = cart.some((item) => {
+    const prodId = item.product?.id || item.product?.productId;
+    const prod = products.find((p) => p.id === prodId) || item.product;
+    return Boolean(prod?.freeDelivery || prod?.isFreeDelivery);
+  });
+  const cartDeliveryCharge =
+    cartSubtotal === 0 ||
+    cartSubtotal > 1999 ||
+    hasFreeDeliveryProduct
+      ? 0
+      : 99;
   const cartTotal = Math.max(0, cartSubtotal - cartDiscount + cartDeliveryCharge);
   const cartCount = cart.reduce((acc, item) => acc + item.quantity, 0);
 
@@ -852,6 +973,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     bypassAuth: boolean = false
   ): boolean => {
     const selected = variants || {};
+    const liveProduct = products.find((p) => p.id === (product.productId || product.id)) || product;
+
+    if (!isProductActiveForCustomer(liveProduct)) {
+      showToast(`"${liveProduct.name}" is currently unavailable for purchase.`, 'error');
+      return false;
+    }
 
     // 4. Customer Login & Authentication (Mandatory Gate for Cart)
     if (!authUser && !bypassAuth) {
@@ -859,7 +986,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         sessionStorage.setItem(
           'ae_pending_cart_action',
           JSON.stringify({
-            product,
+            product: liveProduct,
             variants: selected,
             qty,
             isBuyNow,
@@ -877,26 +1004,35 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       .map(([k, v]) => `${k}:${v}`)
       .sort()
       .join('|');
-    const cartItemId = `${product.id}-${variantKey}`;
+    const cartItemId = `${liveProduct.id}-${variantKey}`;
 
-    let finalUnitPrice = product.sellingPrice;
     let selectedColorName: string | undefined = selected['Color'];
     let selectedColorCode: string | undefined;
     let variantImage: string | undefined;
     let variantSku: string | undefined;
 
-    if (product.variants && variants) {
+    if (liveProduct.variants && variants) {
       for (const [k, v] of Object.entries(variants)) {
-        const found = product.variants.find((vr) => (vr.name === k || vr.colorName === v) && (vr.value === v || vr.colorName === v));
+        const found = liveProduct.variants.find(
+          (vr) =>
+            ((vr.name || 'Color').toLowerCase() === k.toLowerCase() || (k === 'Color' && isColorVariant(vr))) &&
+            ((vr.colorName && vr.colorName.toLowerCase() === String(v).toLowerCase()) ||
+              (vr.value && vr.value.toLowerCase() === String(v).toLowerCase()) ||
+              getReadableColorName(vr).toLowerCase() === String(v).toLowerCase())
+        );
         if (found) {
-          if (found.priceDelta) finalUnitPrice += found.priceDelta;
-          if (found.colorCode) selectedColorCode = found.colorCode;
-          if (found.colorName) selectedColorName = found.colorName;
+          if (isColorVariant(found)) {
+            selectedColorCode = getSafeHexColor(found);
+            selectedColorName = getReadableColorName(found);
+          }
           if (found.image) variantImage = found.image;
           if (found.sku) variantSku = found.sku;
         }
       }
     }
+
+    const finalUnitPrice = calculateProductUnitPrice(liveProduct, selected);
+    const resolvedDetails = getVariantResolvedDetails(liveProduct, selected);
 
     setCart((prev) => {
       const existing = prev.find((item) => item.id === cartItemId);
@@ -909,19 +1045,28 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         ...prev,
         {
           id: cartItemId,
-          product,
+          product: liveProduct,
           selectedVariants: selected,
           selectedColor: selectedColorName,
           selectedColorCode,
-          variantImage: variantImage || product.mainImage,
-          variantSku: variantSku || product.sku,
+          variantImage: variantImage || liveProduct.mainImage,
+          variantSku: variantSku || liveProduct.sku,
+          variantWeight: resolvedDetails.weight,
+          variantDimensions: {
+            length: resolvedDetails.length,
+            breadth: resolvedDetails.breadth,
+            height: resolvedDetails.height,
+          },
+          variantNumber: resolvedDetails.primaryVariant?.variantNumber,
+          variantDescription: resolvedDetails.description,
+          variantDetailedInfo: resolvedDetails.detailedInfo,
           quantity: qty,
           unitPrice: finalUnitPrice,
         },
       ];
     });
 
-    showToast(`Added "${product.name}"${selectedColorName ? ` (${selectedColorName})` : ''} to cart`, 'success');
+    showToast(`Added "${liveProduct.name}"${selectedColorName ? ` (${selectedColorName})` : ''} to cart`, 'success');
     return true;
   };
 
@@ -988,6 +1133,17 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     paymentMethod: 'UPI' | 'Card' | 'Net Banking' | 'Cash on Delivery' | 'Razorpay' | 'Cashfree',
     razorpayDetails?: { orderId?: string; paymentId?: string }
   ): Promise<Order> => {
+    // Validate live product availability before placing order
+    for (const item of cart) {
+      const liveProd = products.find((p) => p.id === (item.product.productId || item.product.id)) || item.product;
+      if (!isProductActiveForCustomer(liveProd)) {
+        throw new Error(`"${liveProd.name}" is currently inactive or unavailable. Please remove it from your cart before checkout.`);
+      }
+      if ((liveProd.stock || 0) < item.quantity) {
+        throw new Error(`Insufficient stock for "${liveProd.name}". Only ${liveProd.stock || 0} available.`);
+      }
+    }
+
     const timestamp = new Date();
     const orderNum = `AE${timestamp.getFullYear()}${(timestamp.getMonth() + 1).toString().padStart(2, '0')}${timestamp.getDate().toString().padStart(2, '0')}${Math.floor(100 + Math.random() * 900)}`;
 
@@ -1096,6 +1252,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         throw new Error('Cart is empty. Please add products to proceed.');
       }
 
+      for (const item of cart) {
+        const liveProd = products.find((p) => p.id === (item.product.productId || item.product.id)) || item.product;
+        if (!isProductActiveForCustomer(liveProd)) {
+          throw new Error(`"${liveProd.name}" is currently inactive or unavailable. Please remove it from your cart before checkout.`);
+        }
+      }
+
       showToast('Initiating secure Cashfree checkout...', 'info');
 
       // 1. Prepare items payload for backend price verification
@@ -1149,15 +1312,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           setCart([]);
           setAppliedCoupon(null);
           setSelectedOrderForTracking(verification.order);
-          createAdminNotification({
-            type: 'payment_success',
-            title: `Cashfree Payment Confirmed`,
-            description: `Payment of ₹${verification.order.totalAmount.toLocaleString('en-IN')} received for Order ${verification.order.orderNumber}`,
-            timestamp: new Date().toISOString(),
-            relatedId: verification.order.id,
-            relatedType: 'order',
-            read: false,
-          });
           showToast(`Payment confirmed! Order ${verification.order.orderNumber} placed successfully.`, 'success');
           onSuccess(verification.order);
         } else {
@@ -1188,7 +1342,18 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     onFailure: (err: string) => void
   ) => {
     try {
-      const timestamp = new Date();
+      // Validate live product availability before placing order
+    for (const item of cart) {
+      const liveProd = products.find((p) => p.id === (item.product.productId || item.product.id)) || item.product;
+      if (!isProductActiveForCustomer(liveProd)) {
+        throw new Error(`"${liveProd.name}" is currently inactive or unavailable. Please remove it from your cart before checkout.`);
+      }
+      if ((liveProd.stock || 0) < item.quantity) {
+        throw new Error(`Insufficient stock for "${liveProd.name}". Only ${liveProd.stock || 0} available.`);
+      }
+    }
+
+    const timestamp = new Date();
       const receiptId = `rcpt_${timestamp.getTime()}`;
 
       // 1. Request order token from server/Cloud Function
@@ -1378,7 +1543,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         productId: docId,
         createdAt: new Date().toISOString(),
       };
-      setProducts((prev) => [newProd, ...prev.filter((p) => p.id !== docId)]);
+      setProducts((prev) => {
+        const next = [newProd, ...prev.filter((p) => p.id !== docId)];
+        try { localStorage.setItem('ae_products_cache', JSON.stringify(next)); } catch {}
+        return next;
+      });
 
       await logAdminActivity({
         actorId: authUser?.uid || 'admin',
@@ -1404,9 +1573,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const updateProduct = async (id: string, updates: Partial<Product>) => {
     try {
       await updateFirestoreProduct(id, updates);
-      setProducts((prev) =>
-        prev.map((p) => (p.id === id ? { ...p, ...updates } : p))
-      );
+      setProducts((prev) => {
+        const next = prev.map((p) => (p.id === id ? { ...p, ...updates } : p));
+        try { localStorage.setItem('ae_products_cache', JSON.stringify(next)); } catch {}
+        return next;
+      });
 
       await logAdminActivity({
         actorId: authUser?.uid || 'admin',
@@ -1433,7 +1604,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     try {
       const targetProd = products.find((p) => p.id === id);
       await deleteFirestoreProduct(id);
-      setProducts((prev) => prev.filter((p) => p.id !== id));
+      setProducts((prev) => {
+        const next = prev.filter((p) => p.id !== id);
+        try { localStorage.setItem('ae_products_cache', JSON.stringify(next)); } catch {}
+        return next;
+      });
 
       await logAdminActivity({
         actorId: authUser?.uid || 'admin',
@@ -1466,6 +1641,75 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       slug: `${prod.slug}-copy-${Date.now().toString().slice(-4)}`,
     };
     await addProduct(duplicated);
+  };
+
+  const reorderProducts = async (updates: ProductOrderUpdateItem[]) => {
+    try {
+      await batchUpdateProductOrder(updates);
+      // Update local state smoothly
+      setProducts((prev) => {
+        const updateMap = new Map(updates.map((u) => [u.id, u]));
+        const updated = prev.map((p) => {
+          const u = updateMap.get(p.id);
+          if (!u) return p;
+          return {
+            ...p,
+            displayOrder: u.displayOrder !== undefined ? u.displayOrder : p.displayOrder,
+            homepageOrder: u.homepageOrder !== undefined ? u.homepageOrder : p.homepageOrder,
+            categoryOrder: u.categoryOrder !== undefined ? u.categoryOrder : p.categoryOrder,
+            newArrivalOrder: u.newArrivalOrder !== undefined ? u.newArrivalOrder : p.newArrivalOrder,
+            isNewArrival: u.isNewArrival !== undefined ? u.isNewArrival : p.isNewArrival,
+            newArrivalStartDate: u.newArrivalStartDate !== undefined ? u.newArrivalStartDate : p.newArrivalStartDate,
+            newArrivalExpiryDate: u.newArrivalExpiryDate !== undefined ? u.newArrivalExpiryDate : p.newArrivalExpiryDate,
+            featuredOrder: u.featuredOrder !== undefined ? u.featuredOrder : p.featuredOrder,
+            isFeatured: u.isFeatured !== undefined ? u.isFeatured : p.isFeatured,
+            trendingOrder: u.trendingOrder !== undefined ? u.trendingOrder : p.trendingOrder,
+            isTrending: u.isTrending !== undefined ? u.isTrending : p.isTrending,
+            bestSellerOrder: u.bestSellerOrder !== undefined ? u.bestSellerOrder : p.bestSellerOrder,
+            isBestSeller: u.isBestSeller !== undefined ? u.isBestSeller : p.isBestSeller,
+          };
+        });
+        localStorage.setItem('ae_products_cache', JSON.stringify(updated));
+        return updated;
+      });
+
+      await logAdminActivity({
+        actorId: authUser?.uid || 'admin',
+        actorName: authUser?.displayName || 'Atharv Electricals Admin',
+        actorEmail: authUser?.email || 'atharvelectricals@gmail.com',
+        actorRole: 'admin',
+        action: 'Products Reordered',
+        module: 'Products',
+        recordId: 'batch',
+        recordName: `${updates.length} products`,
+        description: `Successfully reordered ${updates.length} products with persistent batch order updates.`,
+      });
+
+      showToast(`Successfully saved display order for ${updates.length} products!`, 'success');
+    } catch (err: any) {
+      console.error('Failed to reorder products in Firestore:', err);
+      showToast(`Reorder failed: ${err.message || 'Write batch error'}`, 'error');
+      throw err;
+    }
+  };
+
+  const retryFetchProducts = async () => {
+    setIsProductsLoading(true);
+    setIsProductsError(false);
+    setProductsErrorMessage(null);
+    try {
+      const res = await fetchFirestoreProducts();
+      if (res) {
+        setProducts(res);
+        localStorage.setItem('ae_products_cache', JSON.stringify(res));
+      }
+      setIsProductsLoading(false);
+    } catch (err: any) {
+      console.error('Retry fetch products error:', err);
+      setIsProductsError(true);
+      setProductsErrorMessage('Products are temporarily unavailable. Please try again.');
+      setIsProductsLoading(false);
+    }
   };
 
   const updateInventoryStock = async (productId: string, newStock: number) => {
@@ -1526,23 +1770,17 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     orderId: string,
     paymentId: string,
     amount: number,
-    reason: string
-  ): Promise<{ success: boolean; message: string }> => {
+    reason: string,
+    dryRun?: boolean
+  ): Promise<{ success: boolean; message: string; refundStatus?: string }> => {
     const res = await initiateCashfreeRefund({
       orderId,
       paymentId,
       refundAmount: amount,
       refundReason: reason,
+      dryRun,
     });
     if (res.success) {
-      await recordOrderActivity(orderId, {
-        actorId: authUser?.uid || 'admin',
-        actorName: authUser?.displayName || 'Atharv Electricals Admin',
-        actorEmail: authUser?.email || 'atharvelectricals@gmail.com',
-        actorRole: 'admin',
-        action: 'Payment Refund Initiated',
-        description: `Refund of ₹${amount} initiated. Reason: ${reason}`,
-      });
       await logAdminActivity({
         actorId: authUser?.uid || 'admin',
         actorName: authUser?.displayName || 'Atharv Electricals Admin',
@@ -1551,12 +1789,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         action: 'Payment Refund Initiated',
         module: 'Payments',
         recordId: orderId,
-        description: `Initiated ₹${amount} refund for Order #${orderId}. Reason: ${reason}`,
+        description: `Initiated ₹${amount} refund for Order #${orderId} (Status: ${res.refundStatus || 'Processing'}). Reason: ${reason}`,
       });
       createAdminNotification({
         type: 'refund_requested',
-        title: `Refund Processed: ₹${amount.toLocaleString('en-IN')}`,
-        description: `Refund initiated for Order #${orderId}. Reason: ${reason}`,
+        title: `Refund ${res.refundStatus || 'Initiated'}: ₹${amount.toLocaleString('en-IN')}`,
+        description: `Refund for Order #${orderId} · Reason: ${reason}`,
         timestamp: new Date().toISOString(),
         relatedId: orderId,
         relatedType: 'order',
@@ -1565,6 +1803,73 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       showToast(res.message, 'success');
     } else {
       showToast(res.message, 'error');
+    }
+    return res;
+  };
+
+  const requestCancellation = async (orderId: string, reason: string, comments?: string) => {
+    const res = await submitOrderCancellationRequest({ orderId, reason, comments });
+    if (res.success && authUser?.uid) {
+      fetchCustomerOrders(authUser.uid, authUser.email).then(setOrders).catch(() => {});
+    }
+    showToast(res.message, 'success');
+    return res;
+  };
+
+  const requestReturn = async (
+    orderId: string,
+    reason: string,
+    description: string,
+    images?: string[],
+    returnItems?: Array<{
+      itemId?: string;
+      productId: string;
+      productName: string;
+      variantLabel?: string;
+      quantity: number;
+      unitPrice: number;
+    }>
+  ) => {
+    const res = await submitOrderReturnRequest({ orderId, reason, description, images, returnItems });
+    if (res.success && authUser?.uid) {
+      fetchCustomerOrders(authUser.uid, authUser.email).then(setOrders).catch(() => {});
+    }
+    showToast(res.message, 'success');
+    return res;
+  };
+
+  const reviewCancellationReturn = async (payload: {
+    orderId: string;
+    requestId?: string;
+    action:
+      | 'approve_cancellation'
+      | 'reject_cancellation'
+      | 'approve_return'
+      | 'reject_return'
+      | 'mark_in_transit'
+      | 'mark_received'
+      | 'mark_inspection_pending'
+      | 'approve_refund'
+      | 'add_note';
+    adminNote?: string;
+    rejectionReason?: string;
+    refundAmount?: number;
+    inspectionNotes?: string;
+    inspectionStatus?: 'Pending' | 'Passed' | 'Failed';
+    deductionAmount?: number;
+    deductionReason?: string;
+  }) => {
+    const res = await adminReviewCancellationReturn(payload);
+    if (res.success) {
+      showToast(res.message, 'success');
+    }
+    return res;
+  };
+
+  const verifyRefundStatus = async (orderId: string, refundId?: string) => {
+    const res = await verifyCashfreeRefundStatus(orderId, refundId);
+    if (res.success) {
+      showToast(`Cashfree Refund Status: ${res.refundStatus || res.gatewayStatus}`, 'info');
     }
     return res;
   };
@@ -1985,6 +2290,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         selectedBrand,
         setSelectedBrand,
         products,
+        isProductsLoading,
+        isProductsError,
+        productsErrorMessage,
+        retryFetchProducts,
+        reorderProducts,
         categories,
         subcategories,
         brands,
@@ -2037,6 +2347,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         updateInventoryStock,
         adjustProductStock,
         processOrderRefund,
+        requestCancellation,
+        requestReturn,
+        reviewCancellationReturn,
+        verifyRefundStatus,
+        cancellationReturnRequests,
         recordAuditLog,
         addCategory,
         updateCategory,

@@ -19,6 +19,16 @@ import {
 import { Product } from '../../types';
 import { useApp } from '../../context/AppContext';
 import { getRecommendedProducts, getFrequentlyBoughtTogether } from '../../utils/recommendations';
+import {
+  calculateProductUnitPrice,
+  getEffectiveVariantDelta,
+  getReadableColorName,
+  getSafeHexColor,
+  getVariantResolvedDetails,
+  isColorVariant,
+  isProductActiveForCustomer,
+  sortVariantsByNumber,
+} from '../../utils/pricing';
 
 interface ProductDetailModalProps {
   product: Product;
@@ -46,17 +56,14 @@ export const ProductDetailModal: React.FC<ProductDetailModalProps> = ({
   const [pinChecked, setPinChecked] = useState(true);
   const [isAdded, setIsAdded] = useState(false);
 
-  // Identify Color Variants (Amazon/Flipkart style)
-  const colorVariants = (product.variants || []).filter(
-    (v) => v.name?.toLowerCase().includes('color') || Boolean(v.colorCode) || Boolean(v.colorName)
-  );
-  const otherVariants = (product.variants || []).filter(
-    (v) => !v.name?.toLowerCase().includes('color') && !v.colorCode && !v.colorName
-  );
+  // Identify Color Variants stably sorted by Admin variantNumber
+  const orderedVariants = sortVariantsByNumber(product.variants || []);
+  const colorVariants = orderedVariants.filter((v) => isColorVariant(v));
+  const otherVariants = orderedVariants.filter((v) => !isColorVariant(v));
 
-  const defaultColorVariant = (product.variants || []).find((v) => v.isDefault) || colorVariants[0];
+  const defaultColorVariant = orderedVariants.find((v) => v.isDefault) || colorVariants[0];
   const [activeVariantId, setActiveVariantId] = useState<string | null>(defaultColorVariant ? defaultColorVariant.id : null);
-  const activeColorVariant = (product.variants || []).find((v) => v.id === activeVariantId) || defaultColorVariant;
+  const activeColorVariant = orderedVariants.find((v) => v.id === activeVariantId) || defaultColorVariant;
 
   // Group other variants by type
   const variantGroups: Record<string, typeof product.variants> = {};
@@ -71,7 +78,7 @@ export const ProductDetailModal: React.FC<ProductDetailModalProps> = ({
   const [selectedVariants, setSelectedVariants] = useState<Record<string, string>>(() => {
     const initial: Record<string, string> = {};
     if (activeColorVariant) {
-      initial['Color'] = activeColorVariant.colorName || activeColorVariant.value || 'Color';
+      initial['Color'] = getReadableColorName(activeColorVariant);
     }
     Object.entries(variantGroups).forEach(([key, list]) => {
       if (list && list.length > 0 && list[0].value) {
@@ -133,43 +140,54 @@ export const ProductDetailModal: React.FC<ProductDetailModalProps> = ({
     setActiveImageIndex(0);
     setSelectedVariants((prev) => ({
       ...prev,
-      [vr.name || 'Color']: vr.colorName || vr.value || 'Color',
+      [vr.name || 'Color']: getReadableColorName(vr),
     }));
   };
 
   const isWishlisted = wishlist.includes(product.id);
+  const isProductActive = isProductActiveForCustomer(product);
 
-  // Dynamic price calculation
-  let currentUnitPrice = product.sellingPrice + (activeColorVariant?.priceDelta || 0);
-  for (const [key, val] of Object.entries(selectedVariants)) {
-    if (key === 'Color') continue;
-    const match = otherVariants.find((v) => v.name === key && v.value === val);
-    if (match?.priceDelta) {
-      currentUnitPrice += match.priceDelta;
-    }
-  }
+  // Unified Single-Source-of-Truth pricing & variant details calculation
+  const selectedOtherVariantsList = Object.entries(selectedVariants)
+    .filter(([key]) => key !== 'Color')
+    .map(([key, val]) => otherVariants.find((v) => v.name === key && v.value === val))
+    .filter(Boolean);
+  const currentUnitPrice = calculateProductUnitPrice(product, [
+    activeColorVariant,
+    ...selectedOtherVariantsList,
+  ]);
+  const resolvedVariantDetails = getVariantResolvedDetails(product, [
+    activeColorVariant,
+    ...selectedOtherVariantsList,
+  ]);
 
   const navigate = useNavigate();
 
   const handleAddToCart = () => {
+    if (!isProductActive) return;
     const payload = { ...selectedVariants };
     if (activeColorVariant) {
-      payload['Color'] = activeColorVariant.colorName || activeColorVariant.value || 'Color';
+      payload['Color'] = getReadableColorName(activeColorVariant);
     }
-    addToCart(product, payload, quantity, false);
-    setIsAdded(true);
-    setTimeout(() => setIsAdded(false), 1400);
+    const added = addToCart(product, payload, quantity, false);
+    if (added) {
+      setIsAdded(true);
+      setTimeout(() => setIsAdded(false), 1400);
+    }
   };
 
   const handleBuyNow = () => {
+    if (!isProductActive) return;
     const payload = { ...selectedVariants };
     if (activeColorVariant) {
-      payload['Color'] = activeColorVariant.colorName || activeColorVariant.value || 'Color';
+      payload['Color'] = getReadableColorName(activeColorVariant);
     }
-    addToCart(product, payload, quantity, true);
-    onClose();
-    navigate('/checkout');
-    setCustomerView('checkout');
+    const added = addToCart(product, payload, quantity, true);
+    if (added) {
+      onClose();
+      navigate('/checkout');
+      setCustomerView('checkout');
+    }
   };
 
   const productReviews = reviews.filter((r) => r.productId === product.id);
@@ -182,6 +200,37 @@ export const ProductDetailModal: React.FC<ProductDetailModalProps> = ({
   const frequentlyBoughtTogether = React.useMemo(() => {
     return getFrequentlyBoughtTogether(product, products, 2);
   }, [product, products]);
+
+  if (!isProductActive) {
+    return (
+      <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4 overflow-hidden">
+        <div className="relative w-full max-w-md bg-white rounded-3xl shadow-2xl border border-[#EAEAEA] p-6 sm:p-8 text-center space-y-4">
+          <button
+            onClick={onClose}
+            className="absolute top-4 right-4 p-1.5 rounded-full text-[#666666] hover:text-[#171717] hover:bg-gray-100 transition-colors"
+            aria-label="Close product modal"
+          >
+            <X className="w-5 h-5" />
+          </button>
+          <div className="w-14 h-14 bg-amber-50 text-amber-600 rounded-2xl mx-auto flex items-center justify-center border border-amber-200">
+            <ShieldCheck className="w-7 h-7" />
+          </div>
+          <h3 className="font-heading text-lg font-extrabold text-[#171717]">
+            This product is currently unavailable.
+          </h3>
+          <p className="text-xs text-gray-500">
+            This item is not currently available for online purchase. Please browse other products in our catalogue.
+          </p>
+          <button
+            onClick={onClose}
+            className="px-5 py-2.5 rounded-xl font-bold text-xs text-white bg-atharvay-gradient shadow-xs"
+          >
+            Back to Store
+          </button>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4 overflow-hidden">
@@ -334,27 +383,41 @@ export const ProductDetailModal: React.FC<ProductDetailModalProps> = ({
                     Save ₹{(product.mrp - currentUnitPrice).toLocaleString('en-IN')}
                   </span>
                 </div>
-                <p className="text-[11px] text-[#666666] mt-1">
-                  Inclusive of all taxes · Official GST invoice included
-                </p>
+                <div className="flex items-center justify-between flex-wrap gap-2 mt-1">
+                  <p className="text-[11px] text-[#666666]">
+                    Inclusive of all taxes · Official GST invoice included
+                  </p>
+                  {Boolean(product.freeDelivery || product.isFreeDelivery) && (
+                    <span className="inline-flex items-center gap-1 text-[11px] font-bold text-emerald-700 bg-emerald-50 border border-emerald-200 px-2 py-0.5 rounded-full">
+                      <Truck className="w-3.5 h-3.5 text-emerald-600" />
+                      <span>Free Delivery</span>
+                    </span>
+                  )}
+                </div>
               </div>
 
               {/* 7. Availability */}
-              <div className="text-xs font-semibold text-[#168A45] flex items-center gap-1">
-                <Check className="w-3.5 h-3.5" />
-                <span>
-                  In Stock ({activeColorVariant?.stock !== undefined ? activeColorVariant.stock : product.stock} units available at Chakan depot)
-                </span>
-              </div>
+              {!isProductActive ? (
+                <div className="p-2.5 rounded-xl bg-red-50 border border-red-200 text-xs font-bold text-red-700">
+                  This product is currently inactive and unavailable for purchase.
+                </div>
+              ) : (
+                <div className="text-xs font-semibold text-[#168A45] flex items-center gap-1">
+                  <Check className="w-3.5 h-3.5" />
+                  <span>
+                    In Stock ({activeColorVariant?.stock !== undefined ? activeColorVariant.stock : product.stock} units available at Chakan depot)
+                  </span>
+                </div>
+              )}
 
-              {/* 8. Amazon / Flipkart Color Variant Swatches */}
+              {/* 8. Color Variant Swatches (Complete Circles, No HEX Code Text) */}
               {colorVariants.length > 0 && (
-                <div className="pt-2">
+                <div className="pt-2 overflow-visible">
                   <div className="flex items-center justify-between mb-2">
                     <label className="text-xs font-bold text-[#171717] flex items-center gap-1.5">
                       <span>Color:</span>
                       <span className="text-[#FF6A00] font-extrabold">
-                        {activeColorVariant?.colorName || activeColorVariant?.value || 'Selected'}
+                        {getReadableColorName(activeColorVariant, 'Selected')}
                       </span>
                     </label>
                     {activeColorVariant?.stock !== undefined && (
@@ -364,30 +427,34 @@ export const ProductDetailModal: React.FC<ProductDetailModalProps> = ({
                     )}
                   </div>
 
-                  <div className="flex flex-wrap gap-2">
+                  <div className="flex flex-wrap gap-2.5 p-1 overflow-visible">
                     {colorVariants.map((vr) => {
                       const isSelected = activeColorVariant?.id === vr.id;
+                      const readableColor = getReadableColorName(vr);
+                      const swatchHex = getSafeHexColor(vr);
+                      const effDelta = getEffectiveVariantDelta(product.sellingPrice, vr);
                       return (
                         <button
                           key={vr.id}
                           type="button"
                           onClick={() => handleSelectColor(vr)}
+                          aria-pressed={isSelected}
                           className={`flex items-center gap-2 px-3 py-1.5 rounded-xl border-2 transition-all ${
                             isSelected
-                              ? 'border-[#FF6A00] bg-[#FFF8F2] shadow-xs scale-102 ring-1 ring-[#FF6A00]'
+                              ? 'border-[#FF6A00] bg-[#FFF8F2] shadow-xs ring-1 ring-[#FF6A00]'
                               : 'border-[#EAEAEA] bg-white hover:border-gray-400'
                           }`}
                         >
                           <span
-                            className="w-4 h-4 rounded-full border border-gray-300 shadow-2xs shrink-0"
-                            style={{ backgroundColor: vr.colorCode || '#888888' }}
+                            className="w-5 h-5 min-w-[20px] min-h-[20px] rounded-full aspect-square border border-gray-300 shadow-2xs shrink-0"
+                            style={{ backgroundColor: swatchHex }}
                           />
                           <span className={`text-xs font-bold ${isSelected ? 'text-[#FF6A00]' : 'text-gray-800'}`}>
-                            {vr.colorName || vr.value}
+                            {readableColor}
                           </span>
-                          {vr.priceDelta ? (
+                          {effDelta !== 0 ? (
                             <span className="text-[10px] text-gray-500 font-mono">
-                              {vr.priceDelta > 0 ? `(+₹${vr.priceDelta})` : `(-₹${Math.abs(vr.priceDelta)})`}
+                              {effDelta > 0 ? `(+₹${effDelta})` : `(-₹${Math.abs(effDelta)})`}
                             </span>
                           ) : null}
                         </button>
@@ -406,6 +473,7 @@ export const ProductDetailModal: React.FC<ProductDetailModalProps> = ({
                   <div className="flex flex-wrap gap-2">
                     {variants?.map((v) => {
                       const isSelected = selectedVariants[groupName] === v.value;
+                      const effDelta = getEffectiveVariantDelta(product.sellingPrice, v);
                       return (
                         <button
                           key={v.id}
@@ -421,7 +489,7 @@ export const ProductDetailModal: React.FC<ProductDetailModalProps> = ({
                           }`}
                         >
                           {v.value}
-                          {v.priceDelta ? ` (+₹${v.priceDelta})` : ''}
+                          {effDelta > 0 ? ` (+₹${effDelta})` : effDelta < 0 ? ` (-₹${Math.abs(effDelta)})` : ''}
                         </button>
                       );
                     })}
@@ -548,11 +616,17 @@ export const ProductDetailModal: React.FC<ProductDetailModalProps> = ({
           <div className="mt-10 border-t border-[#EAEAEA] pt-6 space-y-6">
             <div>
               <h3 className="font-heading text-lg font-bold text-[#171717] mb-2">
-                Product Description
+                Product Description{activeColorVariant ? ` (${getReadableColorName(activeColorVariant)})` : ''}
               </h3>
-              <p className="text-xs text-[#666666] leading-relaxed">
-                {product.description}
+              <p className="text-xs text-[#666666] leading-relaxed whitespace-pre-line">
+                {resolvedVariantDetails.description}
               </p>
+              {resolvedVariantDetails.detailedInfo && (
+                <div className="mt-3 p-3 rounded-xl bg-[#FFFDF9] border border-orange-100 text-xs text-gray-700 whitespace-pre-line">
+                  <strong className="block text-gray-900 mb-1">Variant Details:</strong>
+                  {resolvedVariantDetails.detailedInfo}
+                </div>
+              )}
             </div>
 
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
@@ -562,6 +636,21 @@ export const ProductDetailModal: React.FC<ProductDetailModalProps> = ({
                   Technical Specifications
                 </h4>
                 <dl className="divide-y divide-[#EAEAEA] text-xs">
+                  {(resolvedVariantDetails.hasVariantWeight || Number(product.weight) > 0) && (
+                    <div className="py-2 flex justify-between">
+                      <dt className="text-[#666666] font-medium">Weight</dt>
+                      <dd className="font-semibold text-[#171717] text-right">{resolvedVariantDetails.weight} kg</dd>
+                    </div>
+                  )}
+                  {(resolvedVariantDetails.hasVariantDimensions ||
+                    (Number(product.length) > 0 && Number(product.breadth) > 0 && Number(product.height) > 0)) && (
+                    <div className="py-2 flex justify-between">
+                      <dt className="text-[#666666] font-medium">Dimensions</dt>
+                      <dd className="font-semibold text-[#171717] text-right">
+                        {resolvedVariantDetails.length} × {resolvedVariantDetails.breadth} × {resolvedVariantDetails.height} cm
+                      </dd>
+                    </div>
+                  )}
                   {Object.entries(product.specifications).map(([key, val]) => (
                     <div key={key} className="py-2 flex justify-between">
                       <dt className="text-[#666666] font-medium">{key}</dt>

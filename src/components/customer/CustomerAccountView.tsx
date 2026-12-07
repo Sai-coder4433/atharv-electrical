@@ -17,10 +17,25 @@ import {
   Loader2,
   Trash2,
   Check,
+  ShieldCheck,
+  ArrowRight,
+  Ban,
+  RotateCcw,
+  Eye,
+  Clock,
+  RefreshCw,
+  X,
 } from 'lucide-react';
 import { useApp } from '../../context/AppContext';
 import { ProductCard } from './ProductCard';
 import { InvoiceModal } from './InvoiceModal';
+import {
+  CancelOrderModal,
+  ReturnRequestModal,
+  isOrderCancellationEligible,
+  isOrderReturnEligible,
+} from './OrderCancellationReturnModal';
+import { isHexColorString } from '../../utils/pricing';
 import { DeliveryAddress, Order } from '../../types';
 import {
   fetchCustomerAddresses,
@@ -37,6 +52,7 @@ export const CustomerAccountView: React.FC = () => {
     wishlist,
     products,
     customers,
+    storeSettings,
     setSelectedOrderForTracking,
     setCustomerView,
     deliveryPincode,
@@ -45,10 +61,17 @@ export const CustomerAccountView: React.FC = () => {
     setIsLoginModalOpen,
     logout,
     sendCustomerPasswordResetEmail,
+    verifyRefundStatus,
   } = useApp();
 
   const [activeTab, setActiveTab] = useState<'orders' | 'wishlist' | 'addresses' | 'profile' | 'support'>('orders');
   const [orderFilter, setOrderFilter] = useState<string>('ALL');
+
+  // Order Details, Cancellation & Return Modals
+  const [detailsOrder, setDetailsOrder] = useState<Order | null>(null);
+  const [cancelModalOrder, setCancelModalOrder] = useState<Order | null>(null);
+  const [returnModalOrder, setReturnModalOrder] = useState<Order | null>(null);
+  const [checkingRefundOrderId, setCheckingRefundOrderId] = useState<string | null>(null);
 
   // Customer Addresses from Firestore
   const [savedAddresses, setSavedAddresses] = useState<DeliveryAddress[]>([]);
@@ -305,6 +328,35 @@ export const CustomerAccountView: React.FC = () => {
         </div>
       </div>
 
+      {/* Administrator Status Alert Banner */}
+      {authUser.isAdmin && (
+        <div className="bg-neutral-900 text-white rounded-2xl p-4 sm:p-5 mb-8 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 border border-neutral-800 shadow-md">
+          <div className="flex items-center gap-3">
+            <div className="w-10 h-10 rounded-xl bg-orange-500/20 text-[#FF6A00] flex items-center justify-center shrink-0">
+              <ShieldCheck className="w-6 h-6" />
+            </div>
+            <div>
+              <div className="flex items-center gap-2">
+                <h3 className="text-sm font-bold text-white">Administrator Access Verified</h3>
+                <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-orange-500/20 text-[#FF8A00]">
+                  Super Admin
+                </span>
+              </div>
+              <p className="text-xs text-gray-400 mt-0.5">
+                You have full access to products, Shiprocket shipments, Cashfree transactions, orders, and store settings.
+              </p>
+            </div>
+          </div>
+          <a
+            href="#/admin/dashboard"
+            className="px-4 py-2.5 rounded-xl text-xs font-bold text-white bg-atharvay-gradient shadow-sm hover:shadow-md transition-all whitespace-nowrap flex items-center gap-1.5"
+          >
+            <span>Open Admin Dashboard</span>
+            <ArrowRight className="w-4 h-4" />
+          </a>
+        </div>
+      )}
+
       {/* Tabs Navigation */}
       <div className="flex items-center gap-2 overflow-x-auto no-scrollbar border-b border-[#EAEAEA] pb-2 mb-6">
         {[
@@ -382,7 +434,14 @@ export const CustomerAccountView: React.FC = () => {
           ) : (
             userOrders
               .filter((o) => orderFilter === 'ALL' || o.status === orderFilter)
-              .map((ord) => (
+              .map((ord) => {
+                const cancElig = isOrderCancellationEligible(ord);
+                const retElig = isOrderReturnEligible(ord, storeSettings?.returnPolicy);
+                const activeStatusBadge =
+                  (ord.cancellationStatus && ord.cancellationStatus !== 'None' ? ord.cancellationStatus : null) ||
+                  (ord.returnStatus && ord.returnStatus !== 'None' ? ord.returnStatus : null);
+
+                return (
                 <div
                   key={ord.id}
                   className="bg-white rounded-2xl border border-[#EAEAEA] p-5 shadow-xs hover:border-[#FFB000] transition-colors space-y-3.5"
@@ -396,7 +455,7 @@ export const CustomerAccountView: React.FC = () => {
                         </span>
                         <span
                           className={`text-[10px] font-extrabold px-2 py-0.5 rounded-full ${
-                            ord.status === 'Delivered'
+                            ord.status === 'Delivered' || ord.status === 'Completed'
                               ? 'bg-green-100 text-[#168A45]'
                               : ord.status === 'Cancelled'
                               ? 'bg-red-100 text-red-700'
@@ -408,6 +467,11 @@ export const CustomerAccountView: React.FC = () => {
                         <span className="text-[10px] font-bold text-gray-500 bg-gray-100 px-2 py-0.5 rounded">
                           {ord.paymentStatus} · {ord.paymentMethod}
                         </span>
+                        {activeStatusBadge && (
+                          <span className="text-[10px] font-extrabold px-2 py-0.5 rounded-full bg-purple-100 text-purple-800 border border-purple-200">
+                            {activeStatusBadge}
+                          </span>
+                        )}
                       </div>
                       <p className="text-[11px] text-[#666666] mt-1">
                         Placed on{' '}
@@ -420,41 +484,127 @@ export const CustomerAccountView: React.FC = () => {
                     </div>
 
                     <div className="flex items-center gap-2 flex-wrap">
-                      <span className="text-sm font-extrabold text-[#171717] tabular-nums mr-2">
+                      <span className="text-sm font-extrabold text-[#171717] tabular-nums mr-1">
                         ₹{ord.totalAmount.toLocaleString('en-IN')}
                       </span>
 
+                      {/* Order Details Modal Button */}
+                      <button
+                        type="button"
+                        onClick={() => setDetailsOrder(ord)}
+                        className="px-3 py-1.5 rounded-lg text-xs font-bold text-[#171717] bg-[#F8F8F7] hover:bg-gray-200 border border-gray-200 flex items-center gap-1.5 transition-colors"
+                      >
+                        <Eye className="w-3.5 h-3.5 text-[#FF6A00]" />
+                        <span>Order Details</span>
+                      </button>
+
+                      {/* Cancel Order CTA (where eligible) */}
+                      {cancElig.eligible && (
+                        <button
+                          type="button"
+                          onClick={() => setCancelModalOrder(ord)}
+                          className="px-3 py-1.5 rounded-lg text-xs font-bold text-red-700 bg-red-50 hover:bg-red-100 border border-red-200 flex items-center gap-1.5 transition-colors"
+                        >
+                          <Ban className="w-3.5 h-3.5" />
+                          <span>Cancel Order</span>
+                        </button>
+                      )}
+
+                      {/* Request Return CTA (according to configurable Store Return Policy) */}
+                      {retElig.eligible && (
+                        <button
+                          type="button"
+                          onClick={() => setReturnModalOrder(ord)}
+                          className="px-3 py-1.5 rounded-lg text-xs font-bold text-orange-800 bg-orange-50 hover:bg-orange-100 border border-orange-200 flex items-center gap-1.5 transition-colors"
+                          title={retElig.deadlineDate ? `Eligible until ${retElig.deadlineDate}` : undefined}
+                        >
+                          <RotateCcw className="w-3.5 h-3.5" />
+                          <span>
+                            Return Product
+                            {retElig.deadlineDate ? ` (Till ${retElig.deadlineDate})` : ''}
+                          </span>
+                        </button>
+                      )}
+
                       {/* Download Invoice Button */}
                       <button
+                        type="button"
                         onClick={() => handleOpenInvoice(ord)}
                         className="px-3 py-1.5 rounded-lg text-xs font-bold text-gray-700 bg-gray-100 hover:bg-gray-200 flex items-center gap-1.5 transition-colors"
                         title="Download official GST tax invoice"
                       >
                         <FileText className="w-3.5 h-3.5 text-[#FF6A00]" />
-                        <span>Tax Invoice</span>
+                        <span>Invoice</span>
                       </button>
 
                       {/* Track Status Button */}
                       <button
+                        type="button"
                         onClick={() => {
                           setSelectedOrderForTracking(ord);
                           setCustomerView('order-tracking');
                         }}
                         className="px-3.5 py-1.5 rounded-lg text-xs font-bold text-white bg-atharvay-gradient shadow-xs flex items-center gap-1.5"
                       >
-                        <span>Track Status</span>
+                        <span>Track</span>
                         <ExternalLink className="w-3 h-3" />
                       </button>
                     </div>
                   </div>
 
+                  {/* Cancellation / Return / Refund Status Alert */}
+                  {(ord.cancellationRequest || ord.returnRequest || ord.refundDetails || ord.refundStatus) && (
+                    <div className="p-3 rounded-xl bg-purple-50/60 border border-purple-200 text-xs flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                      <div className="space-y-0.5">
+                        {ord.cancellationRequest && (
+                          <p className="font-semibold text-purple-900">
+                            Cancellation Status: <strong>{ord.cancellationStatus || ord.cancellationRequest.status}</strong> · Reason: {ord.cancellationRequest.reason}
+                          </p>
+                        )}
+                        {ord.returnRequest && (
+                          <p className="font-semibold text-orange-900">
+                            Return Status: <strong>{ord.returnStatus || ord.returnRequest.status}</strong> · Reason: {ord.returnRequest.reason}
+                          </p>
+                        )}
+                        {(ord.refundDetails || ord.refundStatus) && (
+                          <p className="text-[11px] text-purple-800">
+                            Refund: <strong>{ord.refundStatus || ord.refundDetails?.status}</strong>
+                            {ord.refundId || ord.refundDetails?.refundId ? ` · Ref ID: ${ord.refundId || ord.refundDetails?.refundId}` : ''}
+                            {ord.refundAmount || ord.refundDetails?.amount ? ` · ₹${(ord.refundAmount || ord.refundDetails?.amount || 0).toLocaleString('en-IN')}` : ''}
+                          </p>
+                        )}
+                      </div>
+                      {ord.refundDetails?.refundId && ord.refundDetails.status !== 'Completed' && (
+                        <button
+                          type="button"
+                          disabled={checkingRefundOrderId === ord.id}
+                          onClick={async () => {
+                            setCheckingRefundOrderId(ord.id);
+                            try {
+                              await verifyRefundStatus(ord.id, ord.refundDetails?.refundId);
+                            } catch (e: any) {
+                              showToast(e.message || 'Could not check refund status', 'error');
+                            } finally {
+                              setCheckingRefundOrderId(null);
+                            }
+                          }}
+                          className="px-2.5 py-1 rounded-lg bg-white border border-purple-300 text-purple-800 font-bold text-[11px] flex items-center gap-1 hover:bg-purple-100 self-start sm:self-auto"
+                        >
+                          <RefreshCw className={`w-3 h-3 ${checkingRefundOrderId === ord.id ? 'animate-spin' : ''}`} />
+                          <span>Verify Refund</span>
+                        </button>
+                      )}
+                    </div>
+                  )}
+
                   {/* Items in order */}
                   <div className="divide-y divide-[#F8F8F7]">
                     {ord.items.map((it, idx) => {
-                      const colorName =
+                      const rawColor =
                         it.selectedColor ||
                         it.selectedVariants?.['Color'] ||
                         Object.values(it.selectedVariants || {})[0];
+                      const colorName = rawColor && !isHexColorString(rawColor) ? rawColor : null;
                       return (
                         <div key={idx} className="py-2.5 flex items-center justify-between text-xs gap-3">
                           <div className="flex items-center gap-3 min-w-0">
@@ -478,8 +628,14 @@ export const CustomerAccountView: React.FC = () => {
                                 {colorName && (
                                   <>
                                     <span>·</span>
-                                    <span className="font-semibold text-gray-800 bg-gray-100 px-1.5 py-0.2 rounded">
-                                      Color: {colorName}
+                                    <span className="font-semibold text-gray-800 bg-gray-100 px-1.5 py-0.2 rounded inline-flex items-center gap-1">
+                                      {it.selectedColorCode && (
+                                        <span
+                                          className="w-2.5 h-2.5 rounded-full aspect-square border border-gray-300 shrink-0"
+                                          style={{ backgroundColor: it.selectedColorCode }}
+                                        />
+                                      )}
+                                      <span>Color: {colorName}</span>
                                     </span>
                                   </>
                                 )}
@@ -515,7 +671,8 @@ export const CustomerAccountView: React.FC = () => {
                     </div>
                   )}
                 </div>
-              ))
+                );
+              })
           )}
         </div>
       )}
@@ -905,6 +1062,194 @@ export const CustomerAccountView: React.FC = () => {
             </button>
           </div>
         </div>
+      )}
+
+      {/* Order Details Modal (with Cancel Order, Request Return, and Refund Policy Info) */}
+      {detailsOrder && (
+        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-white rounded-3xl max-w-2xl w-full p-5 sm:p-7 shadow-2xl border border-[#EAEAEA] max-h-[92vh] overflow-y-auto space-y-5">
+            <div className="flex items-center justify-between pb-3 border-b border-gray-100">
+              <div>
+                <span className="text-[10px] font-bold uppercase tracking-wider text-gray-400">
+                  Order Details &amp; Support
+                </span>
+                <h3 className="font-heading font-bold text-lg text-[#171717] font-mono">
+                  {detailsOrder.orderNumber}
+                </h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setDetailsOrder(null)}
+                className="w-8 h-8 rounded-full bg-gray-100 hover:bg-gray-200 flex items-center justify-center text-gray-500"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            {/* Action Bar */}
+            <div className="p-4 rounded-2xl bg-gray-50 border border-gray-200 flex flex-wrap items-center justify-between gap-3">
+              <div className="text-xs">
+                <p className="font-bold text-gray-900">
+                  Status: <span className="text-[#FF6A00]">{detailsOrder.status}</span> · Payment:{' '}
+                  {detailsOrder.paymentStatus} ({detailsOrder.paymentMethod})
+                </p>
+                {detailsOrder.shippingStatus && (
+                  <p className="text-[11px] text-gray-500 mt-0.5">
+                    Shipment: {detailsOrder.shippingStatus}
+                  </p>
+                )}
+              </div>
+
+              <div className="flex flex-wrap gap-2">
+                {isOrderCancellationEligible(detailsOrder).eligible ? (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const target = detailsOrder;
+                      setDetailsOrder(null);
+                      setCancelModalOrder(target);
+                    }}
+                    className="px-4 py-2 rounded-xl text-xs font-bold text-white bg-red-600 hover:bg-red-700 flex items-center gap-1.5 shadow-xs"
+                  >
+                    <Ban className="w-3.5 h-3.5" />
+                    <span>Cancel Order</span>
+                  </button>
+                ) : isOrderReturnEligible(detailsOrder, storeSettings?.returnPolicy).eligible ? (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const target = detailsOrder;
+                      setDetailsOrder(null);
+                      setReturnModalOrder(target);
+                    }}
+                    className="px-4 py-2 rounded-xl text-xs font-bold text-white bg-atharvay-gradient flex items-center gap-1.5 shadow-xs"
+                  >
+                    <RotateCcw className="w-3.5 h-3.5" />
+                    <span>
+                      Request Return ({storeSettings?.returnPolicy?.returnWindowDays || 7}-Day Policy)
+                    </span>
+                  </button>
+                ) : (
+                  <span className="text-[11px] font-semibold text-gray-600 bg-white px-3 py-1.5 rounded-xl border border-gray-200">
+                    {isOrderCancellationEligible(detailsOrder).reason}
+                  </span>
+                )}
+              </div>
+            </div>
+
+            {/* Policy & Refund Note */}
+            <div className="p-3.5 rounded-2xl bg-[#FFFDF8] border border-orange-200 text-xs space-y-1">
+              <p className="font-bold text-[#171717] flex items-center gap-1.5">
+                <Clock className="w-3.5 h-3.5 text-[#FF6A00]" />
+                {storeSettings?.returnPolicy?.returnWindowDays || 7}-Day Return &amp; 7-Working-Day Refund Policy
+              </p>
+              <p className="text-[11px] text-gray-600 leading-relaxed">
+                {storeSettings?.returnPolicy?.policyDescription ||
+                  `Customers can request a return within ${storeSettings?.returnPolicy?.returnWindowDays || 7} calendar days of delivery, subject to product eligibility and return conditions. Approved refunds will be initiated to the original payment method and credited within 7 working days after initiation.`}
+              </p>
+              <button
+                type="button"
+                onClick={() => {
+                  setDetailsOrder(null);
+                  setCustomerView('return-policy');
+                }}
+                className="text-[11px] font-bold text-[#FF6A00] hover:underline"
+              >
+                Read Full Return &amp; Refund Policy →
+              </button>
+            </div>
+
+            {/* Items */}
+            <div className="divide-y divide-gray-100 border border-gray-200 rounded-2xl px-4">
+              {detailsOrder.items.map((it, idx) => {
+                const rawColor =
+                  it.selectedColor ||
+                  it.selectedVariants?.['Color'] ||
+                  Object.values(it.selectedVariants || {})[0];
+                const colorName = rawColor && !isHexColorString(rawColor) ? rawColor : null;
+                return (
+                  <div key={idx} className="py-3 flex items-center justify-between text-xs gap-3">
+                    <div className="flex items-center gap-3 min-w-0">
+                      <img
+                        src={it.variantImage || it.product.mainImage || '/assets/images/hero_fan_bldc_1790620359971.webp'}
+                        alt={it.product.name}
+                        className="w-12 h-12 object-contain rounded-xl border p-1 bg-white shrink-0"
+                      />
+                      <div className="min-w-0">
+                        <p className="font-bold text-gray-900 truncate">{it.product.name}</p>
+                        <p className="text-[11px] text-gray-500">
+                          {colorName ? `Color: ${colorName} · ` : ''}Qty: {it.quantity} · ₹{it.unitPrice.toLocaleString('en-IN')} each
+                        </p>
+                      </div>
+                    </div>
+                    <span className="font-bold text-gray-900 tabular-nums">
+                      ₹{(it.unitPrice * it.quantity).toLocaleString('en-IN')}
+                    </span>
+                  </div>
+                );
+              })}
+            </div>
+
+            {/* Refund / Rejection info */}
+            {(detailsOrder.cancellationRequest || detailsOrder.returnRequest || detailsOrder.refundDetails) && (
+              <div className="p-4 rounded-2xl bg-purple-50/70 border border-purple-200 text-xs space-y-1.5">
+                <p className="font-bold text-purple-900">Cancellation / Return / Refund Tracker</p>
+                {detailsOrder.cancellationRequest && (
+                  <p className="text-purple-800">
+                    Cancellation: <strong>{detailsOrder.cancellationStatus}</strong> — Reason: {detailsOrder.cancellationRequest.reason}
+                    {detailsOrder.cancellationRequest.rejectionReason ? ` (Note: ${detailsOrder.cancellationRequest.rejectionReason})` : ''}
+                  </p>
+                )}
+                {detailsOrder.returnRequest && (
+                  <p className="text-orange-900">
+                    Return: <strong>{detailsOrder.returnStatus}</strong> — Reason: {detailsOrder.returnRequest.reason}
+                    {detailsOrder.returnRequest.rejectionReason ? ` (Note: ${detailsOrder.returnRequest.rejectionReason})` : ''}
+                  </p>
+                )}
+                {detailsOrder.refundDetails && (
+                  <p className="text-purple-900">
+                    Refund Ref: <span className="font-mono">{detailsOrder.refundDetails.refundId || 'Pending'}</span> · Amount: ₹
+                    {detailsOrder.refundDetails.amount?.toLocaleString('en-IN')} · Status: <strong>{detailsOrder.refundStatus || detailsOrder.refundDetails.status}</strong>
+                  </p>
+                )}
+              </div>
+            )}
+
+            {/* Totals */}
+            <div className="p-4 rounded-2xl bg-gray-50 border border-gray-200 text-xs space-y-1">
+              <div className="flex justify-between text-gray-600">
+                <span>Subtotal</span>
+                <span>₹{(detailsOrder.subtotal || detailsOrder.totalAmount).toLocaleString('en-IN')}</span>
+              </div>
+              <div className="flex justify-between text-gray-600">
+                <span>Delivery</span>
+                <span>{detailsOrder.deliveryCharge === 0 ? 'FREE' : `₹${detailsOrder.deliveryCharge}`}</span>
+              </div>
+              <div className="flex justify-between font-bold text-sm text-gray-900 pt-1.5 border-t border-gray-200">
+                <span>Total Amount</span>
+                <span>₹{detailsOrder.totalAmount.toLocaleString('en-IN')}</span>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Cancel Order Modal */}
+      {cancelModalOrder && (
+        <CancelOrderModal
+          order={cancelModalOrder}
+          isOpen={Boolean(cancelModalOrder)}
+          onClose={() => setCancelModalOrder(null)}
+        />
+      )}
+
+      {/* 7-Day Return Request Modal */}
+      {returnModalOrder && (
+        <ReturnRequestModal
+          order={returnModalOrder}
+          isOpen={Boolean(returnModalOrder)}
+          onClose={() => setReturnModalOrder(null)}
+        />
       )}
 
       {/* Tax Invoice Modal */}

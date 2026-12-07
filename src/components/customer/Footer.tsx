@@ -158,6 +158,15 @@ export const Footer: React.FC = () => {
                   Brand Warranty
                 </button>
               </li>
+              <li className="pt-2 border-t border-neutral-800">
+                <a
+                  href="#/admin"
+                  className="text-gray-400 hover:text-[#FF6A00] transition-colors flex items-center gap-1.5"
+                >
+                  <ShieldCheck className="w-3.5 h-3.5 text-[#FF6A00]" />
+                  <span>Admin Operations Portal</span>
+                </a>
+              </li>
             </ul>
           </div>
 

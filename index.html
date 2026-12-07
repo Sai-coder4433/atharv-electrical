@@ -8,16 +8,26 @@
     <meta property="og:title" content="ATHARV ELECTRICAL | Premium Fans, Lighting & Electrical Products" />
     <meta property="og:description" content="ATHARV ELECTRICAL — Premium Electrical Products, Fans, Lighting & Modular Switches in Manik Chowk, Chakan, India." />
     <meta property="og:type" content="website" />
+    <meta property="og:url" content="https://atharvelectrical.com/" />
+    <meta property="og:image" content="https://atharvelectrical.com/assets/images/hero_fan_bldc_1790620359971.jpg" />
     <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:title" content="ATHARV ELECTRICAL | Premium Fans, Lighting & Electrical Products" />
+    <meta name="twitter:description" content="ATHARV ELECTRICAL — Premium Electrical Products, Fans, Lighting & Modular Switches in Manik Chowk, Chakan, India." />
+    <meta name="twitter:image" content="https://atharvelectrical.com/assets/images/hero_fan_bldc_1790620359971.jpg" />
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@400;500;600;700;800&family=Plus+Jakarta+Sans:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
-    <!-- Canonical Domain & Security -->
+    <!-- Canonical Domain & Security & Path-to-Hash Routing -->
     <link rel="canonical" href="https://atharvelectrical.com/" />
     <script>
       (function() {
         if (window.location.hostname === 'www.atharvelectrical.com') {
           window.location.replace('https://atharvelectrical.com' + window.location.pathname + window.location.search + window.location.hash);
+          return;
+        }
+        var p = window.location.pathname;
+        if (p && p !== '/' && !p.endsWith('.html') && !window.location.hash) {
+          window.location.replace('/#' + p + window.location.search);
         }
       })();
     </script>

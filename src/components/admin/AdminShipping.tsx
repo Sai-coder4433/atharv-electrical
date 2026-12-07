@@ -24,6 +24,7 @@ import {
 } from 'lucide-react';
 import { useApp } from '../../context/AppContext';
 import { ShipmentRecord, ShipmentStatus, Order, ShiprocketCourierRate, CourierSelectionPolicy } from '../../types';
+import { calculatePackageDetails } from '../../utils/shipping';
 
 export const AdminShipping: React.FC = () => {
   const {
@@ -162,11 +163,12 @@ export const AdminShipping: React.FC = () => {
 
   // Action: Open Create Shipment Modal for unbooked order
   const handleOpenBookModal = (order: Order) => {
+    const calcPkg = calculatePackageDetails(order.items || []);
     setSelectedOrderForBooking(order);
-    setBookingWeight(1.5);
-    setBookingLength(25);
-    setBookingBreadth(20);
-    setBookingHeight(15);
+    setBookingWeight(order.shippingQuote?.packageWeight || calcPkg.deadWeight || 0.5);
+    setBookingLength(order.shippingQuote?.packageDimensions?.length || calcPkg.length || 20);
+    setBookingBreadth(order.shippingQuote?.packageDimensions?.breadth || calcPkg.breadth || 20);
+    setBookingHeight(order.shippingQuote?.packageDimensions?.height || calcPkg.height || 10);
     setBookingShippingCharge(order.deliveryCharge || 0);
     setIsBookModalOpen(true);
   };
@@ -702,11 +704,11 @@ export const AdminShipping: React.FC = () => {
                 <label className="block font-bold text-gray-700 mb-1">Actual Weight (kg) *</label>
                 <input
                   type="number"
-                  step="0.1"
-                  min="0.1"
+                  step="any"
+                  min="0.001"
                   value={rateCalcWeight}
                   onChange={(e) => setRateCalcWeight(Number(e.target.value))}
-                  className="w-full px-3 py-2 rounded-xl border border-gray-200 focus:outline-none focus:border-[#FF6A00]"
+                  className="w-full px-3 py-2 rounded-xl border border-gray-200 focus:outline-none focus:border-[#FF6A00] font-mono"
                 />
               </div>
 
@@ -818,12 +820,12 @@ export const AdminShipping: React.FC = () => {
                 <label className="block font-bold text-gray-700 mb-1">Package Weight (kg) *</label>
                 <input
                   type="number"
-                  step="0.1"
-                  min="0.1"
+                  step="any"
+                  min="0.001"
                   required
                   value={bookingWeight}
                   onChange={(e) => setBookingWeight(Number(e.target.value))}
-                  className="w-full px-3 py-2 rounded-xl border border-gray-200 focus:outline-none focus:border-[#FF6A00]"
+                  className="w-full px-3 py-2 rounded-xl border border-gray-200 focus:outline-none focus:border-[#FF6A00] font-mono"
                 />
               </div>
 

@@ -14,16 +14,27 @@ import {
   Calendar,
   ShieldCheck,
   ChevronRight,
+  Ban,
+  RotateCcw,
 } from 'lucide-react';
 import { useApp } from '../../context/AppContext';
 import { Order, OrderStatus } from '../../types';
 import { InvoiceModal } from './InvoiceModal';
+import {
+  CancelOrderModal,
+  ReturnRequestModal,
+  isOrderCancellationEligible,
+  isOrderReturnEligible,
+} from './OrderCancellationReturnModal';
+import { isHexColorString } from '../../utils/pricing';
 
 export const OrderTrackingView: React.FC = () => {
   const { orders, setCustomerView, selectedOrderForTracking, authUser } = useApp();
   const [searchOrderNumber, setSearchOrderNumber] = useState('');
   const [selectedInvoiceOrder, setSelectedInvoiceOrder] = useState<Order | null>(null);
   const [isInvoiceOpen, setIsInvoiceOpen] = useState(false);
+  const [cancelOrder, setCancelOrder] = useState<Order | null>(null);
+  const [returnOrder, setReturnOrder] = useState<Order | null>(null);
 
   // Filter orders for the user if authenticated
   const userOrders = authUser
@@ -198,6 +209,28 @@ export const OrderTrackingView: React.FC = () => {
                       <FileText className="w-3.5 h-3.5 text-[#FF6A00]" />
                       <span>Invoice</span>
                     </button>
+
+                    {isOrderCancellationEligible(ord).eligible && (
+                      <button
+                        type="button"
+                        onClick={() => setCancelOrder(ord)}
+                        className="px-3 py-1 rounded-full text-xs font-bold text-red-700 bg-red-50 hover:bg-red-100 border border-red-200 flex items-center gap-1 transition-colors"
+                      >
+                        <Ban className="w-3 h-3" />
+                        <span>Cancel Order</span>
+                      </button>
+                    )}
+
+                    {isOrderReturnEligible(ord).eligible && (
+                      <button
+                        type="button"
+                        onClick={() => setReturnOrder(ord)}
+                        className="px-3 py-1 rounded-full text-xs font-bold text-orange-800 bg-orange-50 hover:bg-orange-100 border border-orange-200 flex items-center gap-1 transition-colors"
+                      >
+                        <RotateCcw className="w-3 h-3" />
+                        <span>Request Return</span>
+                      </button>
+                    )}
                   </div>
                 </div>
 
@@ -279,10 +312,11 @@ export const OrderTrackingView: React.FC = () => {
                     Items in Shipment ({ord.items.length})
                   </span>
                   {ord.items.map((item, idx) => {
-                    const colorName =
+                    const rawColor =
                       item.selectedColor ||
                       item.selectedVariants?.['Color'] ||
                       Object.values(item.selectedVariants || {})[0];
+                    const colorName = rawColor && !isHexColorString(rawColor) ? rawColor : null;
                     return (
                       <div key={idx} className="py-3 flex items-center justify-between text-xs gap-3">
                         <div className="flex items-center gap-3 min-w-0">
@@ -360,6 +394,13 @@ export const OrderTrackingView: React.FC = () => {
             );
           })}
         </div>
+      )}
+
+      {cancelOrder && (
+        <CancelOrderModal order={cancelOrder} isOpen={Boolean(cancelOrder)} onClose={() => setCancelOrder(null)} />
+      )}
+      {returnOrder && (
+        <ReturnRequestModal order={returnOrder} isOpen={Boolean(returnOrder)} onClose={() => setReturnOrder(null)} />
       )}
 
       {/* Tax Invoice Modal */}

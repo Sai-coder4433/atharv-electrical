@@ -20,12 +20,30 @@ import {
   Move,
   RefreshCw,
   Star,
+  Truck,
+  Loader2,
+  ArrowUp,
+  ArrowDown,
+  Power,
 } from 'lucide-react';
 import { useApp } from '../../context/AppContext';
 import { Product, Brand, ProductVariant } from '../../types';
 import { uploadToStorage } from '../../firebase/services';
+import { useNavigate } from 'react-router-dom';
+import {
+  calculateProductUnitPrice,
+  getEffectiveVariantDelta,
+  getReadableColorName,
+  getSafeHexColor,
+  hasConfiguredVariantColor,
+  isHexColorString,
+  isProductActiveForCustomer,
+  isValidHexCode,
+  sortVariantsByNumber,
+} from '../../utils/pricing';
 
 export const AdminProducts: React.FC = () => {
+  const navigate = useNavigate();
   const {
     products,
     categories,
@@ -52,6 +70,38 @@ export const AdminProducts: React.FC = () => {
   const [editingProduct, setEditingProduct] = useState<Product | null>(null);
   const [activeFormSection, setActiveFormSection] = useState<number>(1);
   const [isUploading, setIsUploading] = useState(false);
+  const [togglingStatusId, setTogglingStatusId] = useState<string | null>(null);
+  const [toggleErrorById, setToggleErrorById] = useState<Record<string, string>>({});
+
+  const handleToggleProductStatus = async (prod: Product) => {
+    const currentlyActive = isProductActiveForCustomer(prod);
+    const nextStatus: Product['status'] = currentlyActive
+      ? 'inactive'
+      : Number(prod.stock) <= 0
+      ? 'out_of_stock'
+      : 'active';
+    const nextIsActive = !currentlyActive;
+
+    setTogglingStatusId(prod.id);
+    setToggleErrorById((prev) => {
+      if (!prev[prod.id]) return prev;
+      const next = { ...prev };
+      delete next[prod.id];
+      return next;
+    });
+    try {
+      await updateProduct(prod.id, {
+        status: nextStatus,
+        isActive: nextIsActive,
+      });
+    } catch (err: any) {
+      const msg = err?.message || 'Could not update product visibility';
+      setToggleErrorById((prev) => ({ ...prev, [prod.id]: msg }));
+      showToast(msg, 'error');
+    } finally {
+      setTogglingStatusId(null);
+    }
+  };
 
   // Form State (Sections 1-9)
   const [form, setForm] = useState<{
@@ -79,13 +129,14 @@ export const AdminProducts: React.FC = () => {
     // 6. Specifications
     specifications: { key: string; value: string }[];
     warranty: string;
-    // Shipping & Packaging dimensions
-    weight: number;
-    length: number;
-    breadth: number;
-    height: number;
-    packagingWeight: number;
+    // Shipping & Packaging dimensions (string-friendly for accurate decimals like 0.285)
+    weight: number | string;
+    length: number | string;
+    breadth: number | string;
+    height: number | string;
+    packagingWeight: number | string;
     isFragile: boolean;
+    freeDelivery: boolean;
     specialHandlingNotes: string;
     shippingEligibility: string;
     // 7. Variants
@@ -96,7 +147,7 @@ export const AdminProducts: React.FC = () => {
     seoTitle: string;
     seoDescription: string;
     // 9. Status
-    status: 'active' | 'draft' | 'out_of_stock';
+    status: 'active' | 'inactive' | 'draft' | 'out_of_stock';
   }>({
     name: '',
     sku: '',
@@ -125,6 +176,7 @@ export const AdminProducts: React.FC = () => {
     height: 10,
     packagingWeight: 0.05,
     isFragile: false,
+    freeDelivery: false,
     specialHandlingNotes: '',
     shippingEligibility: 'Standard',
     enableVariants: false,
@@ -177,6 +229,7 @@ export const AdminProducts: React.FC = () => {
       height: 10,
       packagingWeight: 0.05,
       isFragile: false,
+      freeDelivery: false,
       specialHandlingNotes: '',
       shippingEligibility: 'Standard',
       enableVariants: false,
@@ -221,17 +274,44 @@ export const AdminProducts: React.FC = () => {
       height: prod.height !== undefined ? prod.height : 10,
       packagingWeight: prod.packagingWeight !== undefined ? prod.packagingWeight : 0.05,
       isFragile: Boolean(prod.isFragile),
+      freeDelivery: Boolean(prod.freeDelivery || prod.isFreeDelivery),
       specialHandlingNotes: prod.specialHandlingNotes || '',
       shippingEligibility: prod.shippingEligibility || 'Standard',
       enableVariants: Boolean(prod.variants && prod.variants.length > 0),
-      variants: (prod.variants || []).map((v) => ({
-        ...v,
-        colorName: v.colorName || v.value || 'Color',
-        colorCode: v.colorCode || '#4A2E18',
-        sku: v.sku || `${prod.sku}-${(v.value || 'V').substring(0, 3).toUpperCase()}`,
-        stock: v.stock !== undefined ? v.stock : prod.stock,
-        image: v.image || prod.mainImage || '',
-      })),
+      variants: sortVariantsByNumber(prod.variants || []).map((v, idx) => {
+        const rawColorName = (v.colorName || '').trim();
+        const rawVal = (v.value || '').trim();
+        const readableName =
+          rawColorName && !isHexColorString(rawColorName)
+            ? rawColorName
+            : rawVal && !isHexColorString(rawVal)
+            ? rawVal
+            : getReadableColorName(v, '');
+        const baseSell = Number(prod.sellingPrice) || 0;
+        const rawDelta = Number(v.priceDelta) || 0;
+        // Detect and prevent legacy double-counting where full sellingPrice was stored in priceDelta
+        const cleanDelta =
+          baseSell > 0 && rawDelta === baseSell && !(v.price && v.price > 0)
+            ? 0
+            : rawDelta;
+        return {
+          ...v,
+          variantNumber: v.variantNumber !== undefined && Number(v.variantNumber) > 0 ? Number(v.variantNumber) : idx + 1,
+          colorName: readableName,
+          value: v.value && !isHexColorString(v.value) ? v.value : readableName,
+          colorCode: v.colorCode ? (isValidHexCode(v.colorCode) ? v.colorCode : v.colorCode) : '',
+          priceDelta: cleanDelta,
+          sku: v.sku || `${prod.sku}-${(readableName || `V${idx + 1}`).substring(0, 3).toUpperCase()}`,
+          stock: v.stock !== undefined ? v.stock : prod.stock,
+          weight: v.weight !== undefined && Number(v.weight) > 0 ? Number(v.weight) : undefined,
+          length: v.length !== undefined && Number(v.length) > 0 ? Number(v.length) : undefined,
+          breadth: v.breadth !== undefined && Number(v.breadth) > 0 ? Number(v.breadth) : undefined,
+          height: v.height !== undefined && Number(v.height) > 0 ? Number(v.height) : undefined,
+          description: v.description || '',
+          detailedInfo: v.detailedInfo || '',
+          image: v.image || prod.mainImage || '',
+        };
+      }),
       slug: prod.slug,
       seoTitle: prod.seoTitle || prod.name,
       seoDescription: prod.seoDescription || prod.shortDescription,
@@ -441,6 +521,43 @@ export const AdminProducts: React.FC = () => {
       return;
     }
 
+    const parsedWeight = Number(form.weight);
+    if (isNaN(parsedWeight) || parsedWeight <= 0) {
+      showToast('Please enter a valid positive Dead Weight (kg), e.g. 0.285', 'error');
+      setActiveFormSection(6);
+      return;
+    }
+
+    const parsedPkgWeight =
+      form.packagingWeight === '' || form.packagingWeight === null || form.packagingWeight === undefined
+        ? 0.05
+        : Number(form.packagingWeight);
+    if (isNaN(parsedPkgWeight) || parsedPkgWeight < 0) {
+      showToast('Packaging tare weight cannot be negative', 'error');
+      setActiveFormSection(6);
+      return;
+    }
+
+    if (form.enableVariants) {
+      for (let i = 0; i < form.variants.length; i++) {
+        const vr = form.variants[i];
+        const vLabel = (vr.colorName || vr.value || '').trim();
+        if (!vLabel) {
+          showToast(`Variant #${vr.variantNumber || i + 1}: Please enter a Colour / Variant Name.`, 'error');
+          setActiveFormSection(7);
+          return;
+        }
+        if (vr.weight !== undefined && vr.weight !== null && String(vr.weight) !== '') {
+          const vw = Number(vr.weight);
+          if (isNaN(vw) || vw <= 0) {
+            showToast(`Variant "${vLabel}": Weight must be a positive decimal number (e.g. 0.285 kg).`, 'error');
+            setActiveFormSection(7);
+            return;
+          }
+        }
+      }
+    }
+
     const catObj = categories.find((c) => c.id === form.categoryId);
     const subObj = subcategories.find(
       (s) =>
@@ -466,7 +583,16 @@ export const AdminProducts: React.FC = () => {
     const finalMainImage = finalMain || defaultFallback;
     const finalImages = form.images.length > 0 ? form.images : [finalMainImage];
 
-    const isProductActive = form.status === 'active' && Number(form.stock) > 0;
+    const isHiddenStatus = form.status === 'inactive' || form.status === 'draft';
+    const isProductActive = !isHiddenStatus;
+    const resolvedStatus: Product['status'] =
+      form.status === 'inactive'
+        ? 'inactive'
+        : form.status === 'draft'
+        ? 'draft'
+        : Number(form.stock) === 0
+        ? 'out_of_stock'
+        : 'active';
 
     const productPayload = {
       name: form.name,
@@ -487,22 +613,60 @@ export const AdminProducts: React.FC = () => {
       gst: Number(form.gst),
       stock: Number(form.stock),
       lowStockThreshold: Number(form.lowStockThreshold),
-      status: (Number(form.stock) === 0 ? 'out_of_stock' : form.status) as any,
+      status: resolvedStatus,
       isActive: isProductActive,
       mainImage: finalMainImage,
       images: finalImages,
       specifications: specRecord,
       warranty: form.warranty,
-      // Shipping & Packaging dimensions
-      weight: Number(form.weight) || 0.5,
-      length: Number(form.length) || 15,
-      breadth: Number(form.breadth) || 15,
-      height: Number(form.height) || 10,
-      packagingWeight: Number(form.packagingWeight) || 0.05,
+      // Shipping & Packaging dimensions (preserve exact decimal precision)
+      weight: parsedWeight,
+      length: Number(form.length) > 0 ? Number(form.length) : 15,
+      breadth: Number(form.breadth) > 0 ? Number(form.breadth) : 15,
+      height: Number(form.height) > 0 ? Number(form.height) : 10,
+      packagingWeight: parsedPkgWeight,
       isFragile: Boolean(form.isFragile),
+      freeDelivery: Boolean(form.freeDelivery),
+      isFreeDelivery: Boolean(form.freeDelivery),
       specialHandlingNotes: form.specialHandlingNotes || '',
       shippingEligibility: form.shippingEligibility || 'Standard',
-      variants: form.enableVariants ? form.variants : [],
+      variants: form.enableVariants
+        ? sortVariantsByNumber(form.variants).map((v, idx) => {
+            const safeName = (v.colorName || v.value || `Variant ${idx + 1}`).trim();
+            const baseSell = Number(form.sellingPrice) || 0;
+            const rawDelta = Number(v.priceDelta) || 0;
+            const explicitPrice = Number(v.price) || 0;
+            // Ensure Admin never accidentally saves base sellingPrice inside priceDelta
+            const safeDelta =
+              explicitPrice > 0
+                ? 0
+                : baseSell > 0 && rawDelta === baseSell
+                ? 0
+                : rawDelta;
+            const cleanHex =
+              v.colorCode && isValidHexCode(v.colorCode)
+                ? v.colorCode.trim()
+                : hasConfiguredVariantColor(v)
+                ? getSafeHexColor(v)
+                : '';
+            return {
+              ...v,
+              variantNumber: v.variantNumber !== undefined && Number(v.variantNumber) > 0 ? Number(v.variantNumber) : idx + 1,
+              name: v.name || 'Color',
+              colorName: safeName,
+              value: v.value && !isHexColorString(v.value) ? v.value.trim() : safeName,
+              colorCode: cleanHex,
+              price: explicitPrice > 0 ? explicitPrice : undefined,
+              priceDelta: safeDelta,
+              weight: v.weight !== undefined && Number(v.weight) > 0 ? Number(v.weight) : undefined,
+              length: v.length !== undefined && Number(v.length) > 0 ? Number(v.length) : undefined,
+              breadth: v.breadth !== undefined && Number(v.breadth) > 0 ? Number(v.breadth) : undefined,
+              height: v.height !== undefined && Number(v.height) > 0 ? Number(v.height) : undefined,
+              description: v.description?.trim() || undefined,
+              detailedInfo: v.detailedInfo?.trim() || undefined,
+            };
+          })
+        : [],
       seoTitle: form.seoTitle || form.name,
       seoDescription: form.seoDescription || form.shortDescription,
       rating: editingProduct?.rating || 4.8,
@@ -548,8 +712,15 @@ export const AdminProducts: React.FC = () => {
       return false;
     if (selectedStockFilter === 'OUT_OF_STOCK' && p.stock > 0) return false;
     if (selectedStatusFilter !== 'ALL') {
-      const pStatus = p.status?.toLowerCase();
-      if (pStatus !== selectedStatusFilter.toLowerCase()) return false;
+      const pStatus = (p.status || '').toLowerCase();
+      const activeForCustomer = isProductActiveForCustomer(p);
+      if (selectedStatusFilter === 'inactive') {
+        if (activeForCustomer) return false;
+      } else if (selectedStatusFilter === 'active') {
+        if (!activeForCustomer) return false;
+      } else if (pStatus !== selectedStatusFilter.toLowerCase()) {
+        return false;
+      }
     }
     return true;
   });
@@ -566,13 +737,29 @@ export const AdminProducts: React.FC = () => {
             Manage full catalog, pricing, variants, specifications and inventory stock.
           </p>
         </div>
-        <button
-          onClick={handleOpenAdd}
-          className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-bold text-white bg-atharvay-gradient shadow-xs hover:shadow"
-        >
-          <Plus className="w-4 h-4" />
-          <span>Add Product</span>
-        </button>
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            onClick={() => navigate('/admin/product-ordering')}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-bold text-gray-700 bg-white border border-gray-300 hover:bg-gray-50 shadow-xs transition-colors"
+          >
+            <Move className="w-3.5 h-3.5 text-[#FF6A00]" />
+            <span>Sort &amp; Display Order</span>
+          </button>
+          <button
+            onClick={() => navigate('/admin/new-arrivals')}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-bold text-emerald-800 bg-emerald-50 border border-emerald-200 hover:bg-emerald-100 shadow-xs transition-colors"
+          >
+            <Sparkles className="w-3.5 h-3.5 text-emerald-600" />
+            <span>New Arrivals</span>
+          </button>
+          <button
+            onClick={handleOpenAdd}
+            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-bold text-white bg-atharvay-gradient shadow-xs hover:shadow transition-all"
+          >
+            <Plus className="w-4 h-4" />
+            <span>Add Product</span>
+          </button>
+        </div>
       </div>
 
       {/* Filter and Search Bar */}
@@ -645,17 +832,46 @@ export const AdminProducts: React.FC = () => {
             <option value="OUT_OF_STOCK">Out of Stock</option>
           </select>
 
-          {/* Status */}
+          {/* Status / Visibility */}
           <select
             value={selectedStatusFilter}
             onChange={(e) => setSelectedStatusFilter(e.target.value)}
             className="px-2.5 py-1.5 rounded-xl border border-gray-200 font-semibold text-gray-700 focus:outline-none"
           >
-            <option value="ALL">All Statuses</option>
-            <option value="active">Active</option>
+            <option value="ALL">All Products</option>
+            <option value="active">ON / Visible</option>
+            <option value="inactive">OFF / Hidden</option>
             <option value="draft">Draft</option>
             <option value="out_of_stock">Out of Stock</option>
           </select>
+        </div>
+
+        {/* Quick Visibility Filter Tabs */}
+        <div className="flex flex-wrap items-center gap-2 pt-1">
+          {[
+            { id: 'ALL', label: `All Products (${products.length})` },
+            {
+              id: 'active',
+              label: `ON / Visible (${products.filter((pr) => isProductActiveForCustomer(pr)).length})`,
+            },
+            {
+              id: 'inactive',
+              label: `OFF / Hidden (${products.filter((pr) => !isProductActiveForCustomer(pr)).length})`,
+            },
+          ].map((tab) => (
+            <button
+              key={tab.id}
+              type="button"
+              onClick={() => setSelectedStatusFilter(tab.id)}
+              className={`px-3 py-1.5 rounded-xl text-xs font-bold border transition-colors ${
+                selectedStatusFilter === tab.id
+                  ? 'bg-[#171717] text-white border-[#171717]'
+                  : 'bg-gray-50 text-gray-700 border-gray-200 hover:bg-gray-100'
+              }`}
+            >
+              {tab.label}
+            </button>
+          ))}
         </div>
       </div>
 
@@ -707,13 +923,13 @@ export const AdminProducts: React.FC = () => {
                             <span className="text-[10px] font-bold text-[#FF6A00] bg-[#FFF3E6] border border-[#FFE0B2] px-1.5 py-0.5 rounded">
                               {p.variants.length} Colors
                             </span>
-                            <div className="flex items-center -space-x-1">
+                            <div className="flex items-center gap-1.5 py-0.5">
                               {p.variants.slice(0, 5).map((vr) => (
                                 <span
                                   key={vr.id}
-                                  className="w-3 h-3 rounded-full border border-white shadow-xs inline-block"
-                                  style={{ backgroundColor: vr.colorCode || '#D1D5DB' }}
-                                  title={`${vr.colorName || vr.value || 'Color'}${vr.stock !== undefined ? ` (${vr.stock} in stock)` : ''}`}
+                                  className="w-3.5 h-3.5 min-w-[14px] min-h-[14px] rounded-full aspect-square border border-gray-300 shadow-xs inline-block shrink-0"
+                                  style={{ backgroundColor: getSafeHexColor(vr) }}
+                                  title={`${getReadableColorName(vr)}${vr.stock !== undefined ? ` (${vr.stock} in stock)` : ''}`}
                                 />
                               ))}
                             </div>
@@ -735,6 +951,12 @@ export const AdminProducts: React.FC = () => {
                           <div className="text-[11px] text-gray-400 line-through">
                             ₹{p.mrp.toLocaleString('en-IN')} ({p.discountPercentage}% off)
                           </div>
+                        )}
+                        {Boolean(p.freeDelivery || p.isFreeDelivery) && (
+                          <span className="inline-flex items-center gap-1 text-[10px] font-bold text-emerald-700 bg-emerald-50 border border-emerald-200 px-1.5 py-0.2 rounded mt-1">
+                            <Truck className="w-2.5 h-2.5" />
+                            Free Delivery
+                          </span>
                         )}
                       </td>
                       <td className="py-3 px-4">
@@ -758,17 +980,68 @@ export const AdminProducts: React.FC = () => {
                         </div>
                       </td>
                       <td className="py-3 px-4">
-                        <span
-                          className={`px-2.5 py-0.5 rounded-full text-[10px] font-bold ${
-                            p.status === 'out_of_stock' || isOut
-                              ? 'bg-red-100 text-red-700'
-                              : p.status === 'draft'
-                              ? 'bg-gray-100 text-gray-600'
-                              : 'bg-green-100 text-[#168A45]'
-                          }`}
-                        >
-                          {isOut ? 'Out of Stock' : p.status || 'Active'}
-                        </span>
+                        {(() => {
+                          const isCustomerVisible = isProductActiveForCustomer(p);
+                          const isToggling = togglingStatusId === p.id;
+                          return (
+                            <div className="flex flex-col items-start gap-1">
+                              <button
+                                type="button"
+                                role="switch"
+                                aria-checked={isCustomerVisible}
+                                aria-label={`Toggle visibility for ${p.name} (${isCustomerVisible ? 'ON' : 'OFF'})`}
+                                disabled={isToggling}
+                                onClick={() => handleToggleProductStatus(p)}
+                                title={
+                                  isCustomerVisible
+                                    ? 'Visibility ON — Click to hide from customer website'
+                                    : 'Visibility OFF — Click to make visible on customer website'
+                                }
+                                className={`inline-flex items-center gap-2 px-2 py-1 rounded-full border transition-all cursor-pointer disabled:opacity-60 ${
+                                  isCustomerVisible
+                                    ? 'bg-emerald-50 border-emerald-200 hover:bg-emerald-100'
+                                    : 'bg-gray-100 border-gray-300 hover:bg-gray-200'
+                                }`}
+                              >
+                                <span
+                                  className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors ${
+                                    isCustomerVisible ? 'bg-[#168A45]' : 'bg-gray-400'
+                                  }`}
+                                >
+                                  <span
+                                    className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white shadow-xs transition-transform ${
+                                      isCustomerVisible ? 'translate-x-4.5' : 'translate-x-1'
+                                    }`}
+                                  />
+                                </span>
+                                {isToggling ? (
+                                  <span className="inline-flex items-center gap-1 text-[11px] font-bold text-gray-700 pr-1">
+                                    <Loader2 className="w-3 h-3 animate-spin" />
+                                    <span>Saving</span>
+                                  </span>
+                                ) : (
+                                  <span
+                                    className={`text-[11px] font-extrabold tracking-wide pr-1 ${
+                                      isCustomerVisible ? 'text-[#168A45]' : 'text-gray-700'
+                                    }`}
+                                  >
+                                    {isCustomerVisible ? 'ON' : 'OFF'}
+                                  </span>
+                                )}
+                              </button>
+                              {isOut && isCustomerVisible && (
+                                <span className="text-[10px] font-bold text-amber-700 bg-amber-50 px-1.5 py-0.2 rounded">
+                                  Out of Stock
+                                </span>
+                              )}
+                              {toggleErrorById[p.id] && (
+                                <span className="text-[10px] font-semibold text-red-600 max-w-[140px] leading-tight">
+                                  {toggleErrorById[p.id]}
+                                </span>
+                              )}
+                            </div>
+                          );
+                        })()}
                       </td>
                       <td className="py-3 px-4 text-right">
                         <div className="flex items-center justify-end gap-1.5">
@@ -1009,6 +1282,31 @@ export const AdminProducts: React.FC = () => {
                       <option value={12}>12% (LED Fixtures)</option>
                       <option value={28}>28% (Luxury Fittings)</option>
                     </select>
+                  </div>
+
+                  {/* Free Delivery Toggle for Promotional / Testing purposes */}
+                  <div className="p-3.5 rounded-2xl bg-emerald-50 border border-emerald-200 flex items-center justify-between">
+                    <div>
+                      <div className="flex items-center gap-1.5 font-bold text-xs text-emerald-900">
+                        <Truck className="w-4 h-4 text-emerald-600" />
+                        <span>Free Delivery (विनामूल्य डिलिव्हरी)</span>
+                        <span className="text-[10px] bg-emerald-200 text-emerald-800 px-1.5 py-0.2 rounded-full font-extrabold uppercase">
+                          Testing / Promotion
+                        </span>
+                      </div>
+                      <p className="text-[11px] text-emerald-700 mt-0.5">
+                        Enable zero shipping charges (₹0 delivery) for customers ordering this product, while keeping the product price (₹{form.sellingPrice}) intact.
+                      </p>
+                    </div>
+                    <label className="relative inline-flex items-center cursor-pointer shrink-0">
+                      <input
+                        type="checkbox"
+                        checked={form.freeDelivery}
+                        onChange={(e) => setForm((prev) => ({ ...prev, freeDelivery: e.target.checked }))}
+                        className="sr-only peer"
+                      />
+                      <div className="w-11 h-6 bg-gray-200 peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-gray-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-emerald-600"></div>
+                    </label>
                   </div>
                 </div>
               )}
@@ -1409,13 +1707,14 @@ export const AdminProducts: React.FC = () => {
                         <label className="block font-bold text-gray-700 mb-1">Dead Weight (kg) *</label>
                         <input
                           type="number"
-                          step="0.05"
-                          min="0.05"
+                          step="any"
+                          min="0.001"
                           value={form.weight}
-                          onChange={(e) => setForm((prev) => ({ ...prev, weight: parseFloat(e.target.value) || 0 }))}
-                          className="w-full px-3 py-2 rounded-xl border border-gray-200 bg-white"
-                          placeholder="e.g. 0.5"
+                          onChange={(e) => setForm((prev) => ({ ...prev, weight: e.target.value }))}
+                          className="w-full px-3 py-2 rounded-xl border border-gray-200 bg-white font-mono"
+                          placeholder="e.g. 0.285"
                         />
+                        <span className="text-[10px] text-gray-500 mt-0.5 block">Exact decimal kg (e.g. 0.285)</span>
                       </div>
                       <div>
                         <label className="block font-bold text-gray-700 mb-1">Length (cm) *</label>
@@ -1457,11 +1756,11 @@ export const AdminProducts: React.FC = () => {
                         <label className="block font-bold text-gray-700 mb-1">Packaging Tare (kg)</label>
                         <input
                           type="number"
-                          step="0.01"
+                          step="any"
                           min="0"
                           value={form.packagingWeight}
-                          onChange={(e) => setForm((prev) => ({ ...prev, packagingWeight: parseFloat(e.target.value) || 0 }))}
-                          className="w-full px-3 py-2 rounded-xl border border-gray-200 bg-white"
+                          onChange={(e) => setForm((prev) => ({ ...prev, packagingWeight: e.target.value }))}
+                          className="w-full px-3 py-2 rounded-xl border border-gray-200 bg-white font-mono"
                           placeholder="e.g. 0.05"
                         />
                       </div>
@@ -1478,7 +1777,7 @@ export const AdminProducts: React.FC = () => {
                           <option value="Express Available">Express Available</option>
                         </select>
                       </div>
-                      <div className="flex items-center gap-2 pt-6">
+                      <div className="flex flex-col sm:flex-row items-start sm:items-center gap-3 pt-6">
                         <label className="flex items-center gap-2 cursor-pointer font-bold text-gray-700">
                           <input
                             type="checkbox"
@@ -1486,7 +1785,16 @@ export const AdminProducts: React.FC = () => {
                             onChange={(e) => setForm((prev) => ({ ...prev, isFragile: e.target.checked }))}
                             className="w-4 h-4 rounded text-[#FF6A00] focus:ring-[#FF6A00]"
                           />
-                          <span>Fragile Item (Glass/Ceramic/Delicate)</span>
+                          <span>Fragile Item</span>
+                        </label>
+                        <label className="flex items-center gap-2 cursor-pointer font-bold text-emerald-800 bg-emerald-50 px-2.5 py-1 rounded-lg border border-emerald-200">
+                          <input
+                            type="checkbox"
+                            checked={form.freeDelivery}
+                            onChange={(e) => setForm((prev) => ({ ...prev, freeDelivery: e.target.checked }))}
+                            className="w-4 h-4 rounded text-emerald-600 focus:ring-emerald-600"
+                          />
+                          <span>🚚 Free Delivery (Testing / Offer)</span>
                         </label>
                       </div>
                     </div>
@@ -1554,6 +1862,11 @@ export const AdminProducts: React.FC = () => {
                                       ...prev.variants,
                                       {
                                         id: `v-${Date.now()}-${Math.random().toString(36).substr(2, 4)}`,
+                                        variantNumber:
+                                          prev.variants.reduce(
+                                            (maxN, item) => Math.max(maxN, Number(item.variantNumber) || 0),
+                                            0
+                                          ) + 1,
                                         name: 'Color',
                                         value: preset.name,
                                         colorName: preset.name,
@@ -1561,6 +1874,12 @@ export const AdminProducts: React.FC = () => {
                                         priceDelta: preset.delta,
                                         sku: `${prev.sku || 'PROD'}-${shortCode}`,
                                         stock: Number(prev.stock) || 10,
+                                        weight: undefined,
+                                        length: undefined,
+                                        breadth: undefined,
+                                        height: undefined,
+                                        description: '',
+                                        detailedInfo: '',
                                         isDefault: prev.variants.length === 0,
                                         image: prev.mainImage || '',
                                         images: prev.mainImage ? [prev.mainImage] : [],
@@ -1575,7 +1894,7 @@ export const AdminProducts: React.FC = () => {
                                 }`}
                               >
                                 <span
-                                  className="w-3 h-3 rounded-full border border-gray-300 shadow-2xs shrink-0"
+                                  className="w-3.5 h-3.5 min-w-[14px] min-h-[14px] rounded-full aspect-square border border-gray-300 shadow-2xs shrink-0"
                                   style={{ backgroundColor: preset.code }}
                                 />
                                 <span>{preset.name}</span>
@@ -1592,30 +1911,44 @@ export const AdminProducts: React.FC = () => {
                         <button
                           type="button"
                           onClick={() =>
-                            setForm((prev) => ({
-                              ...prev,
-                              variants: [
-                                ...prev.variants,
-                                {
-                                  id: `v-${Date.now()}`,
-                                  name: 'Color',
-                                  value: 'Custom Color',
-                                  colorName: 'Custom Color',
-                                  colorCode: '#FF6A00',
-                                  priceDelta: 0,
-                                  sku: `${prev.sku || 'PROD'}-CLR`,
-                                  stock: Number(prev.stock) || 10,
-                                  isDefault: prev.variants.length === 0,
-                                  image: prev.mainImage || '',
-                                  images: prev.mainImage ? [prev.mainImage] : [],
-                                },
-                              ],
-                            }))
+                            setForm((prev) => {
+                              const nextNum =
+                                prev.variants.reduce(
+                                  (maxN, item) => Math.max(maxN, Number(item.variantNumber) || 0),
+                                  0
+                                ) + 1;
+                              return {
+                                ...prev,
+                                variants: [
+                                  ...prev.variants,
+                                  {
+                                    id: `v-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+                                    variantNumber: nextNum,
+                                    name: 'Color',
+                                    value: '',
+                                    colorName: '',
+                                    colorCode: '',
+                                    priceDelta: 0,
+                                    sku: `${prev.sku || 'PROD'}-V${nextNum}`,
+                                    stock: Number(prev.stock) || 10,
+                                    weight: undefined,
+                                    length: undefined,
+                                    breadth: undefined,
+                                    height: undefined,
+                                    description: '',
+                                    detailedInfo: '',
+                                    isDefault: prev.variants.length === 0,
+                                    image: prev.mainImage || '',
+                                    images: prev.mainImage ? [prev.mainImage] : [],
+                                  },
+                                ],
+                              };
+                            })
                           }
                           className="px-3.5 py-1.5 rounded-xl text-xs font-bold text-white bg-[#171717] hover:bg-black flex items-center gap-1.5 shadow-xs"
                         >
                           <Plus className="w-3.5 h-3.5" />
-                          <span>+ Add Custom Color Variant</span>
+                          <span>+ Add Colour / Product Variant</span>
                         </button>
                         <span className="text-xs text-gray-500 font-medium">
                           {form.variants.length} variant{form.variants.length === 1 ? '' : 's'} configured
@@ -1624,7 +1957,17 @@ export const AdminProducts: React.FC = () => {
 
                       {/* Variant Cards List */}
                       <div className="space-y-3">
-                        {form.variants.map((vr, vIdx) => (
+                        {form.variants.map((vr, vIdx) => {
+                          const hasColorSet = hasConfiguredVariantColor(vr);
+                          const displayHex = getSafeHexColor(vr);
+                          const pickerHex = isValidHexCode(vr.colorCode)
+                            ? vr.colorCode!
+                            : hasColorSet
+                            ? displayHex
+                            : '#9CA3AF';
+                          const variantNumberVal = vr.variantNumber || vIdx + 1;
+
+                          return (
                           <div
                             key={vr.id}
                             className={`p-3.5 rounded-2xl border transition-all ${
@@ -1633,58 +1976,131 @@ export const AdminProducts: React.FC = () => {
                                 : 'bg-gray-50/80 border-gray-200'
                             }`}
                           >
-                            {/* Row 1: Swatch, Color Name, Default Badge, and Delete */}
+                            {/* Row 1: Variant Number, Swatch Picker, Color Name, Default Badge, Move & Delete */}
                             <div className="flex flex-wrap items-center justify-between gap-2 pb-2.5 border-b border-gray-200/80">
-                              <div className="flex items-center gap-2.5">
-                                {/* Visual Swatch Preview & Color Picker */}
-                                <div className="relative group">
+                              <div className="flex flex-wrap items-center gap-2.5">
+                                {/* Variant Number / Sequence */}
+                                <div className="flex items-center gap-1 bg-white border border-gray-300 rounded-lg px-2 py-1">
+                                  <span className="text-[10px] font-bold text-gray-500 uppercase">Variant</span>
                                   <input
-                                    type="color"
-                                    value={vr.colorCode || '#4A2E18'}
+                                    type="number"
+                                    min={1}
+                                    value={variantNumberVal}
                                     onChange={(e) => {
                                       const newV = [...form.variants];
-                                      newV[vIdx].colorCode = e.target.value;
+                                      newV[vIdx] = {
+                                        ...newV[vIdx],
+                                        variantNumber: Math.max(1, Number(e.target.value) || 1),
+                                      };
                                       setForm((prev) => ({ ...prev, variants: newV }));
                                     }}
-                                    className="opacity-0 absolute inset-0 w-8 h-8 cursor-pointer z-10"
-                                    title="Click to pick swatch color"
+                                    className="w-10 text-xs font-extrabold text-gray-900 text-center bg-transparent focus:outline-none"
+                                    title="Stable variant sequence number"
                                   />
-                                  <div
-                                    className="w-8 h-8 rounded-full border-2 border-white shadow-sm flex items-center justify-center ring-2 ring-gray-200 group-hover:ring-[#FF6A00] transition-all cursor-pointer"
-                                    style={{ backgroundColor: vr.colorCode || '#4A2E18' }}
-                                  >
-                                    <Palette className="w-3 h-3 text-white mix-blend-difference opacity-70" />
+                                  <div className="flex flex-col">
+                                    <button
+                                      type="button"
+                                      disabled={vIdx === 0}
+                                      onClick={() => {
+                                        if (vIdx === 0) return;
+                                        setForm((prev) => {
+                                          const list = [...prev.variants];
+                                          const [moved] = list.splice(vIdx, 1);
+                                          list.splice(vIdx - 1, 0, moved);
+                                          return { ...prev, variants: list };
+                                        });
+                                      }}
+                                      className="text-gray-400 hover:text-gray-900 disabled:opacity-25 leading-none"
+                                      title="Move up"
+                                    >
+                                      <ArrowUp className="w-3 h-3" />
+                                    </button>
+                                    <button
+                                      type="button"
+                                      disabled={vIdx === form.variants.length - 1}
+                                      onClick={() => {
+                                        if (vIdx === form.variants.length - 1) return;
+                                        setForm((prev) => {
+                                          const list = [...prev.variants];
+                                          const [moved] = list.splice(vIdx, 1);
+                                          list.splice(vIdx + 1, 0, moved);
+                                          return { ...prev, variants: list };
+                                        });
+                                      }}
+                                      className="text-gray-400 hover:text-gray-900 disabled:opacity-25 leading-none"
+                                      title="Move down"
+                                    >
+                                      <ArrowDown className="w-3 h-3" />
+                                    </button>
                                   </div>
                                 </div>
 
-                                <div className="flex items-center gap-2">
+                                {/* Visual Swatch Preview & Color Picker */}
+                                <div className="relative group shrink-0">
                                   <input
-                                    type="text"
-                                    placeholder="Color Name (e.g. Matt Brown)"
-                                    value={vr.colorName || vr.value || ''}
+                                    type="color"
+                                    value={pickerHex}
                                     onChange={(e) => {
                                       const newV = [...form.variants];
-                                      newV[vIdx].colorName = e.target.value;
-                                      newV[vIdx].value = e.target.value;
+                                      newV[vIdx] = { ...newV[vIdx], colorCode: e.target.value.toUpperCase() };
                                       setForm((prev) => ({ ...prev, variants: newV }));
                                     }}
-                                    className="font-bold text-xs text-gray-900 px-2.5 py-1.5 rounded-lg border border-gray-300 bg-white w-44"
+                                    className="opacity-0 absolute inset-0 w-8 h-8 cursor-pointer z-10"
+                                    title="Click to pick actual variant colour"
                                   />
+                                  <div
+                                    className={`w-8 h-8 min-w-[32px] min-h-[32px] shrink-0 aspect-square rounded-full border-2 border-white shadow-sm flex items-center justify-center transition-all cursor-pointer ${
+                                      hasColorSet
+                                        ? 'ring-2 ring-gray-300 group-hover:ring-[#FF6A00]'
+                                        : 'ring-2 ring-dashed ring-amber-400'
+                                    }`}
+                                    style={{ backgroundColor: displayHex }}
+                                  >
+                                    <Palette className="w-3 h-3 text-white mix-blend-difference opacity-75" />
+                                  </div>
+                                </div>
+
+                                <div className="flex flex-wrap items-center gap-2">
                                   <input
                                     type="text"
-                                    placeholder="#Hex"
-                                    value={vr.colorCode || ''}
+                                    placeholder="Colour Name (e.g. Pearl White)"
+                                    value={vr.colorName !== undefined ? vr.colorName : vr.value || ''}
                                     onChange={(e) => {
                                       const newV = [...form.variants];
-                                      newV[vIdx].colorCode = e.target.value;
+                                      newV[vIdx] = {
+                                        ...newV[vIdx],
+                                        colorName: e.target.value,
+                                        value: e.target.value,
+                                      };
                                       setForm((prev) => ({ ...prev, variants: newV }));
                                     }}
-                                    className="font-mono text-xs text-gray-600 px-2 py-1.5 rounded-lg border border-gray-300 bg-white w-24"
+                                    className="font-bold text-xs text-gray-900 px-2.5 py-1.5 rounded-lg border border-gray-300 bg-white w-40 sm:w-44"
                                   />
+                                  <div className="flex flex-col">
+                                    <input
+                                      type="text"
+                                      placeholder="Pick or enter #HEX"
+                                      value={vr.colorCode || ''}
+                                      onChange={(e) => {
+                                        const newV = [...form.variants];
+                                        newV[vIdx] = { ...newV[vIdx], colorCode: e.target.value };
+                                        setForm((prev) => ({ ...prev, variants: newV }));
+                                      }}
+                                      className="font-mono text-xs text-gray-600 px-2 py-1.5 rounded-lg border border-gray-300 bg-white w-28"
+                                      title="Internal HEX color code (never shown as text to customers)"
+                                    />
+                                  </div>
                                 </div>
                               </div>
 
                               <div className="flex items-center gap-3">
+                                <span className="text-[11px] font-bold px-2.5 py-1 rounded-lg bg-emerald-50 text-emerald-700 border border-emerald-200 tabular-nums">
+                                  Customer Price: ₹
+                                  {calculateProductUnitPrice(
+                                    { sellingPrice: Number(form.sellingPrice) || 0, variants: form.variants },
+                                    vr
+                                  ).toLocaleString('en-IN')}
+                                </span>
                                 <label className="flex items-center gap-1.5 cursor-pointer text-xs font-semibold text-gray-700">
                                   <input
                                     type="radio"
@@ -1700,7 +2116,7 @@ export const AdminProducts: React.FC = () => {
                                     className="text-[#FF6A00] focus:ring-[#FF6A00]"
                                   />
                                   <span className={vr.isDefault ? 'text-[#FF6A00] font-bold' : ''}>
-                                    {vr.isDefault ? 'Default Color' : 'Set as Default'}
+                                    {vr.isDefault ? 'Default' : 'Set Default'}
                                   </span>
                                 </label>
 
@@ -1720,8 +2136,14 @@ export const AdminProducts: React.FC = () => {
                               </div>
                             </div>
 
-                            {/* Row 2: SKU, Stock, Price Delta (+/-) */}
-                            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 pt-2.5 text-xs">
+                            {!hasColorSet && (
+                              <p className="text-[10px] font-semibold text-amber-700 bg-amber-50 border border-amber-200 px-2.5 py-1 rounded-lg mt-2">
+                                Colour HEX not configured yet — showing neutral swatch. Use the colour picker circle or preset above to set this variant&apos;s actual colour.
+                              </p>
+                            )}
+
+                            {/* Row 2: SKU, Stock, Custom Price Override OR Extra Price Adjustment (+/-) */}
+                            <div className="grid grid-cols-1 sm:grid-cols-4 gap-2.5 pt-2.5 text-xs">
                               <div>
                                 <label className="block text-[11px] font-bold text-gray-600 mb-1">
                                   Variant SKU
@@ -1732,7 +2154,7 @@ export const AdminProducts: React.FC = () => {
                                   value={vr.sku || ''}
                                   onChange={(e) => {
                                     const newV = [...form.variants];
-                                    newV[vIdx].sku = e.target.value;
+                                    newV[vIdx] = { ...newV[vIdx], sku: e.target.value };
                                     setForm((prev) => ({ ...prev, variants: newV }));
                                   }}
                                   className="w-full font-mono px-2.5 py-1.5 rounded-lg border border-gray-300 bg-white"
@@ -1750,7 +2172,7 @@ export const AdminProducts: React.FC = () => {
                                   value={vr.stock !== undefined ? vr.stock : form.stock}
                                   onChange={(e) => {
                                     const newV = [...form.variants];
-                                    newV[vIdx].stock = Number(e.target.value);
+                                    newV[vIdx] = { ...newV[vIdx], stock: Number(e.target.value) };
                                     setForm((prev) => ({ ...prev, variants: newV }));
                                   }}
                                   className="w-full px-2.5 py-1.5 rounded-lg border border-gray-300 bg-white"
@@ -1759,18 +2181,177 @@ export const AdminProducts: React.FC = () => {
 
                               <div>
                                 <label className="block text-[11px] font-bold text-gray-600 mb-1">
-                                  Price Delta (+/- ₹)
+                                  Override Variant Price (₹)
                                 </label>
                                 <input
                                   type="number"
-                                  placeholder="0"
-                                  value={vr.priceDelta || 0}
+                                  min={0}
+                                  placeholder={`Same as ₹${form.sellingPrice}`}
+                                  value={vr.price || ''}
                                   onChange={(e) => {
+                                    const val = e.target.value ? Number(e.target.value) : undefined;
                                     const newV = [...form.variants];
-                                    newV[vIdx].priceDelta = Number(e.target.value);
+                                    newV[vIdx] = {
+                                      ...newV[vIdx],
+                                      price: val,
+                                      priceDelta: val && val > 0 ? 0 : newV[vIdx].priceDelta,
+                                    };
                                     setForm((prev) => ({ ...prev, variants: newV }));
                                   }}
                                   className="w-full px-2.5 py-1.5 rounded-lg border border-gray-300 bg-white"
+                                  title="Optional: set an explicit final price for this variant (replaces base selling price)"
+                                />
+                              </div>
+
+                              <div>
+                                <label className="block text-[11px] font-bold text-gray-600 mb-1">
+                                  Extra Charge (+/- ₹)
+                                </label>
+                                <input
+                                  type="number"
+                                  placeholder="0 = same as base"
+                                  disabled={Boolean(vr.price && vr.price > 0)}
+                                  value={vr.price && vr.price > 0 ? 0 : getEffectiveVariantDelta(Number(form.sellingPrice) || 0, vr)}
+                                  onChange={(e) => {
+                                    const newV = [...form.variants];
+                                    const num = Number(e.target.value) || 0;
+                                    if (Number(form.sellingPrice) > 0 && num === Number(form.sellingPrice)) {
+                                      showToast('Tip: Enter ₹0 here to keep the base selling price, or use "Override Variant Price" instead.', 'info');
+                                    }
+                                    newV[vIdx] = { ...newV[vIdx], priceDelta: num };
+                                    setForm((prev) => ({ ...prev, variants: newV }));
+                                  }}
+                                  className="w-full px-2.5 py-1.5 rounded-lg border border-gray-300 bg-white disabled:bg-gray-100 disabled:text-gray-400"
+                                />
+                              </div>
+                            </div>
+
+                            {/* Row 2B: Independent Variant Weight (kg) & Dimensions (L x B x H) */}
+                            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 pt-2.5 text-xs">
+                              <div>
+                                <label className="block text-[11px] font-bold text-gray-600 mb-1">
+                                  Weight (kg)
+                                </label>
+                                <input
+                                  type="number"
+                                  step="any"
+                                  min="0.001"
+                                  placeholder={`Fallback: ${form.weight || 0.5} kg`}
+                                  value={(vr as any).weight !== undefined ? (vr as any).weight : ''}
+                                  onChange={(e) => {
+                                    const raw = e.target.value;
+                                    const newV = [...form.variants];
+                                    newV[vIdx] = {
+                                      ...newV[vIdx],
+                                      weight: raw === '' ? undefined : (raw as any),
+                                    };
+                                    setForm((prev) => ({ ...prev, variants: newV }));
+                                  }}
+                                  className={`w-full font-mono px-2.5 py-1.5 rounded-lg border bg-white ${
+                                    !(Number(vr.weight) > 0) ? 'border-amber-300' : 'border-gray-300'
+                                  }`}
+                                />
+                                {!(Number(vr.weight) > 0) && (
+                                  <span className="text-[10px] text-amber-700 font-medium block mt-0.5">
+                                    Using product fallback ({form.weight || 0.5} kg)
+                                  </span>
+                                )}
+                              </div>
+
+                              <div>
+                                <label className="block text-[11px] font-bold text-gray-600 mb-1">
+                                  Length (cm)
+                                </label>
+                                <input
+                                  type="number"
+                                  step="any"
+                                  min="1"
+                                  placeholder={`Product: ${form.length || 15}`}
+                                  value={(vr as any).length !== undefined ? (vr as any).length : ''}
+                                  onChange={(e) => {
+                                    const raw = e.target.value;
+                                    const newV = [...form.variants];
+                                    newV[vIdx] = { ...newV[vIdx], length: raw === '' ? undefined : (raw as any) };
+                                    setForm((prev) => ({ ...prev, variants: newV }));
+                                  }}
+                                  className="w-full font-mono px-2.5 py-1.5 rounded-lg border border-gray-300 bg-white"
+                                />
+                              </div>
+
+                              <div>
+                                <label className="block text-[11px] font-bold text-gray-600 mb-1">
+                                  Breadth (cm)
+                                </label>
+                                <input
+                                  type="number"
+                                  step="any"
+                                  min="1"
+                                  placeholder={`Product: ${form.breadth || 15}`}
+                                  value={(vr as any).breadth !== undefined ? (vr as any).breadth : ''}
+                                  onChange={(e) => {
+                                    const raw = e.target.value;
+                                    const newV = [...form.variants];
+                                    newV[vIdx] = { ...newV[vIdx], breadth: raw === '' ? undefined : (raw as any) };
+                                    setForm((prev) => ({ ...prev, variants: newV }));
+                                  }}
+                                  className="w-full font-mono px-2.5 py-1.5 rounded-lg border border-gray-300 bg-white"
+                                />
+                              </div>
+
+                              <div>
+                                <label className="block text-[11px] font-bold text-gray-600 mb-1">
+                                  Height (cm)
+                                </label>
+                                <input
+                                  type="number"
+                                  step="any"
+                                  min="1"
+                                  placeholder={`Product: ${form.height || 10}`}
+                                  value={(vr as any).height !== undefined ? (vr as any).height : ''}
+                                  onChange={(e) => {
+                                    const raw = e.target.value;
+                                    const newV = [...form.variants];
+                                    newV[vIdx] = { ...newV[vIdx], height: raw === '' ? undefined : (raw as any) };
+                                    setForm((prev) => ({ ...prev, variants: newV }));
+                                  }}
+                                  className="w-full font-mono px-2.5 py-1.5 rounded-lg border border-gray-300 bg-white"
+                                />
+                              </div>
+                            </div>
+
+                            {/* Row 2C: Variant-Specific Description & Detailed Info */}
+                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-2.5 text-xs">
+                              <div>
+                                <label className="block text-[11px] font-bold text-gray-600 mb-1">
+                                  Variant Description (Optional)
+                                </label>
+                                <textarea
+                                  rows={2}
+                                  placeholder="Variant-specific customer description (falls back to main product description if empty)"
+                                  value={vr.description || ''}
+                                  onChange={(e) => {
+                                    const newV = [...form.variants];
+                                    newV[vIdx] = { ...newV[vIdx], description: e.target.value };
+                                    setForm((prev) => ({ ...prev, variants: newV }));
+                                  }}
+                                  className="w-full px-2.5 py-1.5 rounded-lg border border-gray-300 bg-white text-xs"
+                                />
+                              </div>
+
+                              <div>
+                                <label className="block text-[11px] font-bold text-gray-600 mb-1">
+                                  Variant Detailed Information (Optional)
+                                </label>
+                                <textarea
+                                  rows={2}
+                                  placeholder="Model-specific specs, finish notes, or box inclusions for this variant..."
+                                  value={vr.detailedInfo || ''}
+                                  onChange={(e) => {
+                                    const newV = [...form.variants];
+                                    newV[vIdx] = { ...newV[vIdx], detailedInfo: e.target.value };
+                                    setForm((prev) => ({ ...prev, variants: newV }));
+                                  }}
+                                  className="w-full px-2.5 py-1.5 rounded-lg border border-gray-300 bg-white text-xs"
                                 />
                               </div>
                             </div>
@@ -1795,8 +2376,11 @@ export const AdminProducts: React.FC = () => {
                                   value={vr.image || ''}
                                   onChange={(e) => {
                                     const newV = [...form.variants];
-                                    newV[vIdx].image = e.target.value;
-                                    newV[vIdx].images = [e.target.value];
+                                    newV[vIdx] = {
+                                      ...newV[vIdx],
+                                      image: e.target.value,
+                                      images: [e.target.value],
+                                    };
                                     setForm((prev) => ({ ...prev, variants: newV }));
                                   }}
                                   className="flex-1 text-xs px-2.5 py-1.5 rounded-lg border border-gray-300 bg-white"
@@ -1818,7 +2402,8 @@ export const AdminProducts: React.FC = () => {
                               </div>
                             </div>
                           </div>
-                        ))}
+                          );
+                        })}
                       </div>
                     </div>
                   )}
@@ -1871,9 +2456,10 @@ export const AdminProducts: React.FC = () => {
                       onChange={(e) => setForm((prev) => ({ ...prev, status: e.target.value as any }))}
                       className="w-full px-3 py-2 rounded-xl border border-gray-200 font-bold"
                     >
-                      <option value="active">Active (Visible on Customer Store)</option>
+                      <option value="active">ON / Visible on Customer Store</option>
+                      <option value="inactive">OFF / Hidden from Customer Store</option>
                       <option value="draft">Draft (Hidden in Catalog)</option>
-                      <option value="out_of_stock">Out of Stock</option>
+                      <option value="out_of_stock">Out of Stock (Visible as Out of Stock)</option>
                     </select>
                   </div>
                 </div>

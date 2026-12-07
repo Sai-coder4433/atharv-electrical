@@ -9,12 +9,15 @@ import {
   RefreshCw,
   ExternalLink,
   Lock,
+  Bell,
 } from 'lucide-react';
+import { useNavigate } from 'react-router-dom';
 import { useApp } from '../../context/AppContext';
-import { isFirebaseConfigured } from '../../firebase/config';
+import { isFirebaseConfigured, firebaseVapidKey } from '../../firebase/config';
 
 export const AdminSettings: React.FC = () => {
-  const { authUser, seedDatabase, isFirebaseConnected, showToast } = useApp();
+  const navigate = useNavigate();
+  const { authUser, seedDatabase, isFirebaseConnected, setAdminView } = useApp();
   const [isSeeding, setIsSeeding] = useState(false);
   const [seedResult, setSeedResult] = useState<string | null>(null);
 
@@ -134,6 +137,30 @@ export const AdminSettings: React.FC = () => {
             <CheckCircle2 className="w-4 h-4" />
             <span>Razorpay Checkout SDK Active</span>
           </div>
+        </div>
+
+        {/* FCM Order Push Notifications Status */}
+        <div className="p-5 bg-gray-50 rounded-2xl border border-gray-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="space-y-1">
+            <div className="flex items-center gap-2 text-sm font-bold text-gray-900">
+              <Bell className="w-4 h-4 text-[#FF6A00]" />
+              <span>Admin Order Push Notifications (FCM Web Push)</span>
+            </div>
+            <p className="text-gray-600 text-xs">
+              VAPID Key: <code className="font-mono bg-white px-1.5 py-0.5 rounded border">{firebaseVapidKey ? 'Configured' : 'Missing VITE_FIREBASE_VAPID_KEY'}</code> · Manage multi-device Chrome/Mobile subscriptions in Notification Centre.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => {
+              setAdminView('notifications');
+              navigate('/admin/notifications');
+            }}
+            className="px-4 py-2 rounded-xl bg-[#171717] hover:bg-black text-white text-xs font-bold shrink-0 flex items-center gap-1.5"
+          >
+            <span>Open Push Setup</span>
+            <ExternalLink className="w-3.5 h-3.5" />
+          </button>
         </div>
 
         {/* Current Authenticated Admin */}

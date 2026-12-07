@@ -4,6 +4,8 @@ import { getFirestore, Firestore } from 'firebase/firestore';
 import { getStorage, FirebaseStorage } from 'firebase/storage';
 
 // Read Firebase configuration from environment variables
+const firebaseVapidKey: string = (import.meta.env.VITE_FIREBASE_VAPID_KEY || '').trim();
+
 const firebaseConfig = {
   apiKey: import.meta.env.VITE_FIREBASE_API_KEY || '',
   authDomain: import.meta.env.VITE_FIREBASE_AUTH_DOMAIN || '',
@@ -40,4 +42,4 @@ try {
   console.warn('⚠️ Could not initialize Firebase client SDK:', error);
 }
 
-export { app, auth, db, storage, firebaseConfig };
+export { app, auth, db, storage, firebaseConfig, firebaseVapidKey };

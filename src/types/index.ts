@@ -41,6 +41,7 @@ export interface BrandItem {
 
 export interface ProductVariant {
   id: string;
+  variantNumber?: number;
   name: string;
   type?: 'color' | 'sweep' | 'wattage' | 'length' | 'gauge' | 'finish' | string;
   value?: string;
@@ -51,6 +52,12 @@ export interface ProductVariant {
   price?: number;
   stock?: number;
   lowStockThreshold?: number;
+  weight?: number; // independent variant dead weight in kg (e.g. 0.285)
+  length?: number; // independent variant length in cm
+  breadth?: number; // independent variant breadth in cm
+  height?: number; // independent variant height in cm
+  description?: string; // variant-specific description
+  detailedInfo?: string; // variant-specific detailed specifications / notes
   image?: string;
   images?: string[];
   isDefault?: boolean;
@@ -84,10 +91,22 @@ export interface Product {
   reviewCount: number;
   stock: number;
   lowStockThreshold: number;
-  status?: 'active' | 'draft' | 'out_of_stock' | 'Active' | 'Draft' | 'Out of Stock';
+  status?: 'active' | 'inactive' | 'draft' | 'out_of_stock' | 'Active' | 'Inactive' | 'Draft' | 'Out of Stock';
   isActive?: boolean;
   isFeatured?: boolean;
+  featuredOrder?: number;
   isBestSeller?: boolean;
+  bestSellerOrder?: number;
+  isTrending?: boolean;
+  trendingOrder?: number;
+  isNewArrival?: boolean;
+  newArrivalOrder?: number;
+  newArrivalStartDate?: string;
+  newArrivalExpiryDate?: string;
+  displayOrder?: number;
+  homepageOrder?: number;
+  categoryOrder?: number;
+  orderUpdatedAt?: any;
   mainImage?: string;
   images: string[];
   variants?: ProductVariant[];
@@ -104,6 +123,8 @@ export interface Product {
   height?: number; // height in cm
   packagingWeight?: number; // extra packaging tare weight in kg
   isFragile?: boolean;
+  freeDelivery?: boolean; // Promotional / Testing Free Delivery override
+  isFreeDelivery?: boolean; // Alias for freeDelivery
   specialHandlingNotes?: string;
   shippingEligibility?: 'Standard' | 'Heavy / Bulky' | 'Fragile' | 'Express Available' | string;
   createdAt: string;
@@ -118,6 +139,15 @@ export interface CartItem {
   selectedColorCode?: string;
   variantImage?: string;
   variantSku?: string;
+  variantWeight?: number;
+  variantDimensions?: {
+    length?: number;
+    breadth?: number;
+    height?: number;
+  };
+  variantNumber?: number;
+  variantDescription?: string;
+  variantDetailedInfo?: string;
   quantity: number;
   unitPrice: number;
 }
@@ -191,6 +221,150 @@ export interface CheckoutRequest {
   updatedAt?: any;
 }
 
+export type CancellationStatus =
+  | 'None'
+  | 'Cancellation Requested'
+  | 'Cancellation Approved'
+  | 'Cancellation Rejected'
+  | 'Cancelled'
+  | 'Refund Pending'
+  | 'Refund Processing'
+  | 'Refund Completed'
+  | 'Refund Failed';
+
+export type ReturnStatus =
+  | 'None'
+  | 'Return Requested'
+  | 'Return Approved'
+  | 'Return Rejected'
+  | 'Return In Transit'
+  | 'Return Received'
+  | 'Inspection Pending'
+  | 'Product Received / Inspection Pending'
+  | 'Refund Approved'
+  | 'Refund Initiated'
+  | 'Refund Processing'
+  | 'Refund Completed'
+  | 'Refund Failed';
+
+export interface RefundDetails {
+  refundId?: string;
+  cfRefundId?: string;
+  amount: number;
+  status: 'Pending' | 'Initiated' | 'Processing' | 'Completed' | 'Failed';
+  method?: string;
+  paymentReference?: string;
+  initiatedAt?: string;
+  completedAt?: string;
+  initiatedBy?: string;
+  reason?: string;
+  errorMessage?: string;
+  lastVerifiedAt?: string;
+  gatewayResponse?: any;
+}
+
+export interface CancellationRequestRecord {
+  id: string;
+  orderId: string;
+  orderNumber: string;
+  userId: string;
+  customerName?: string;
+  customerPhone?: string;
+  customerEmail?: string;
+  reason: string;
+  customerComments?: string;
+  requestedAt: string;
+  status: CancellationStatus;
+  reviewedBy?: string;
+  reviewedByEmail?: string;
+  reviewedAt?: string;
+  adminNote?: string;
+  rejectionReason?: string;
+  refundTriggered?: boolean;
+}
+
+export interface ReturnRequestRecord {
+  id: string;
+  orderId: string;
+  orderNumber: string;
+  userId: string;
+  customerName?: string;
+  customerPhone?: string;
+  customerEmail?: string;
+  reason: string;
+  description: string;
+  images?: string[];
+  returnItems?: Array<{
+    itemId?: string;
+    productId: string;
+    productName: string;
+    variantLabel?: string;
+    quantity: number;
+    unitPrice: number;
+  }>;
+  requestedAt: string;
+  deliveredAt?: string;
+  status: ReturnStatus;
+  reviewedBy?: string;
+  reviewedByEmail?: string;
+  reviewedAt?: string;
+  receivedAt?: string;
+  inspectionStatus?: 'Pending' | 'Passed' | 'Failed';
+  inspectionNotes?: string;
+  refundType?: 'full' | 'partial';
+  calculatedRefundAmount?: number;
+  deductionAmount?: number;
+  deductionReason?: string;
+  adminNote?: string;
+  rejectionReason?: string;
+}
+
+export interface CancellationReturnRequestDoc {
+  id: string;
+  requestType: 'cancellation' | 'return';
+  orderId: string;
+  orderNumber: string;
+  userId: string;
+  customerName: string;
+  customerPhone: string;
+  customerEmail: string;
+  orderAmount: number;
+  paymentMethod: string;
+  paymentStatus: string;
+  shippingStatus?: string;
+  reason: string;
+  comments?: string;
+  images?: string[];
+  returnItems?: Array<{
+    itemId?: string;
+    productId: string;
+    productName: string;
+    variantLabel?: string;
+    quantity: number;
+    unitPrice: number;
+  }>;
+  status: string;
+  refundStatus?: string;
+  refundId?: string;
+  cfRefundId?: string;
+  refundAmount?: number;
+  calculatedRefundAmount?: number;
+  deductionAmount?: number;
+  deductionReason?: string;
+  refundType?: 'full' | 'partial';
+  inspectionStatus?: 'Pending' | 'Passed' | 'Failed';
+  inspectionNotes?: string;
+  adminNote?: string;
+  rejectionReason?: string;
+  reviewedBy?: string;
+  reviewedByEmail?: string;
+  reviewedAt?: string;
+  receivedAt?: string;
+  requestedAt: string;
+  deliveredAt?: string;
+  updatedAt?: string;
+}
+
 export interface Order {
   id: string;
   orderNumber: string;
@@ -220,6 +394,25 @@ export interface Order {
   awbCode?: string;
   trackingUrl?: string;
   shippingStatus?: ShipmentStatus;
+  shippingQuote?: ShippingQuote;
+  deliveredAt?: string;
+  cancelledAt?: string;
+  cancellationStatus?: CancellationStatus;
+  cancellationRequest?: CancellationRequestRecord;
+  returnStatus?: ReturnStatus;
+  returnRequest?: ReturnRequestRecord;
+  refundDetails?: RefundDetails;
+  refundId?: string;
+  refundAmount?: number;
+  refundStatus?: string;
+  refundReason?: string;
+  adminNotes?: Array<{
+    id: string;
+    note: string;
+    adminId: string;
+    adminEmail: string;
+    createdAt: string;
+  }>;
   createdAt: string;
   updatedAt?: string;
   estimatedDelivery?: string;
@@ -454,7 +647,26 @@ export interface AdminNotification {
   timestamp: string;
   relatedId?: string;
   relatedType?: 'order' | 'product' | 'customer';
+  orderNumber?: string;
+  amount?: number;
   read: boolean;
+}
+
+export interface AdminFcmDevice {
+  id: string;
+  deviceId: string;
+  token: string;
+  uid: string;
+  adminEmail: string;
+  deviceLabel: string;
+  platform?: string;
+  userAgent?: string;
+  origin?: string;
+  permission?: 'granted' | 'default' | 'denied';
+  isActive: boolean;
+  createdAt?: string;
+  updatedAt?: string;
+  lastVerifiedAt?: string;
 }
 
 export interface Coupon {
@@ -500,6 +712,22 @@ export interface ProductReview {
   verifiedPurchase: boolean;
 }
 
+export interface ReturnPolicySettings {
+  enabled: boolean;
+  returnWindowDays: number;
+  requireReason: boolean;
+  requirePhotoForReasons: string[];
+  refundType: 'full' | 'partial';
+  deductReturnShipping: boolean;
+  returnShippingDeductionAmount: number;
+  restockingFeeType: 'none' | 'percentage' | 'flat';
+  restockingFeeValue: number;
+  eligibilityConditions: string;
+  excludedCategories: string[];
+  excludedProductIds: string[];
+  policyDescription: string;
+}
+
 export interface StoreSettings {
   storeName: string;
   tagline?: string;
@@ -526,6 +754,12 @@ export interface StoreSettings {
     height: number;
   };
   autoGenerateShipment?: boolean;
+  enableNewArrivalsSection?: boolean;
+  maxNewArrivalsCount?: number;
+  enableFeaturedSection?: boolean;
+  maxFeaturedCount?: number;
+  showGstBreakdownToCustomers?: boolean;
+  returnPolicy?: ReturnPolicySettings;
 }
 
 export interface AuthUser {

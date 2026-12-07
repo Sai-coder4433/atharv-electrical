@@ -9,6 +9,8 @@ import {
   deleteDoc,
   query,
   orderBy,
+  where,
+  limit,
   serverTimestamp,
   writeBatch,
   onSnapshot,
@@ -50,6 +52,7 @@ import {
   AdminNotification,
   CartItem,
   DeliveryAddress,
+  CancellationReturnRequestDoc,
 } from '../types';
 import { compressImage, fileToDataUrl } from '../utils/imageOptimizer';
 
@@ -572,6 +575,9 @@ export const fetchFirestoreProducts = async (): Promise<Product[] | null> => {
   if (!db) return null;
   try {
     const snap = await getDocs(collection(db, 'products'));
+    if (snap.empty && snap.metadata.fromCache) {
+      return null;
+    }
     return snap.docs.map((d) => {
       const data = d.data();
       return {
@@ -642,10 +648,111 @@ export const deleteFirestoreProduct = async (id: string): Promise<void> => {
   await deleteDoc(doc(db, 'products', id));
 };
 
+export interface ProductOrderUpdateItem {
+  id: string;
+  displayOrder?: number;
+  homepageOrder?: number;
+  categoryOrder?: number;
+  newArrivalOrder?: number;
+  isNewArrival?: boolean;
+  newArrivalStartDate?: string;
+  newArrivalExpiryDate?: string;
+  featuredOrder?: number;
+  isFeatured?: boolean;
+  trendingOrder?: number;
+  isTrending?: boolean;
+  bestSellerOrder?: number;
+  isBestSeller?: boolean;
+}
+
+export const batchUpdateProductOrder = async (
+  updates: ProductOrderUpdateItem[]
+): Promise<void> => {
+  if (!db) {
+    throw new Error('Firestore is not initialized');
+  }
+
+  const firestore = db;
+  // Chunk operations into batches of <= 400 (Firestore limit is 500)
+  const chunkSize = 400;
+  for (let i = 0; i < updates.length; i += chunkSize) {
+    const chunk = updates.slice(i, i + chunkSize);
+    const batch = writeBatch(firestore);
+
+    chunk.forEach((item) => {
+      const docRef = doc(firestore, 'products', item.id);
+      const updateData: Record<string, any> = {
+        updatedAt: serverTimestamp(),
+        orderUpdatedAt: serverTimestamp(),
+      };
+      if (item.displayOrder !== undefined) updateData.displayOrder = item.displayOrder;
+      if (item.homepageOrder !== undefined) updateData.homepageOrder = item.homepageOrder;
+      if (item.categoryOrder !== undefined) updateData.categoryOrder = item.categoryOrder;
+      if (item.newArrivalOrder !== undefined) updateData.newArrivalOrder = item.newArrivalOrder;
+      if (item.isNewArrival !== undefined) updateData.isNewArrival = item.isNewArrival;
+      if (item.newArrivalStartDate !== undefined) updateData.newArrivalStartDate = item.newArrivalStartDate;
+      if (item.newArrivalExpiryDate !== undefined) updateData.newArrivalExpiryDate = item.newArrivalExpiryDate;
+      if (item.featuredOrder !== undefined) updateData.featuredOrder = item.featuredOrder;
+      if (item.isFeatured !== undefined) updateData.isFeatured = item.isFeatured;
+      if (item.trendingOrder !== undefined) updateData.trendingOrder = item.trendingOrder;
+      if (item.isTrending !== undefined) updateData.isTrending = item.isTrending;
+      if (item.bestSellerOrder !== undefined) updateData.bestSellerOrder = item.bestSellerOrder;
+      if (item.isBestSeller !== undefined) updateData.isBestSeller = item.isBestSeller;
+
+      batch.update(docRef, updateData);
+    });
+
+    await batch.commit();
+  }
+};
+
+export const fetchProductBySlug = async (slugOrId: string): Promise<Product | null> => {
+  const firestore = db;
+  if (!firestore || !slugOrId) return null;
+  const cleanTerm = slugOrId.trim();
+  const sanitizeVisibility = (raw: Product): Product => {
+    const st = String(raw.status || '').trim().toLowerCase();
+    const hidden = st === 'inactive' || st === 'draft' || (raw.isActive === false && st !== 'out_of_stock');
+    if (hidden) {
+      return {
+        id: raw.id,
+        productId: raw.productId || raw.id,
+        status: 'inactive',
+        isActive: false,
+      } as Product;
+    }
+    return raw;
+  };
+  try {
+    // 1. First query by slug
+    const q = query(collection(firestore, 'products'), where('slug', '==', cleanTerm), limit(1));
+    const snap = await getDocs(q);
+    if (!snap.empty) {
+      const d = snap.docs[0];
+      return sanitizeVisibility({ id: d.id, productId: d.data().productId || d.id, ...d.data() } as Product);
+    }
+
+    // 2. Fallback: query by document ID (backward compatibility)
+    const directDoc = await getDoc(doc(firestore, 'products', cleanTerm));
+    if (directDoc.exists()) {
+      return sanitizeVisibility({ id: directDoc.id, productId: directDoc.data().productId || directDoc.id, ...directDoc.data() } as Product);
+    }
+
+    return null;
+  } catch (err) {
+    console.warn('Error fetching product by slug:', err);
+    return null;
+  }
+};
+
 export const subscribeToFirestoreProducts = (callback: (prods: Product[]) => void) => {
   if (!db) return () => {};
   try {
     return onSnapshot(collection(db, 'products'), (snap) => {
+      // Do not overwrite cached products with an empty offline/unhydrated snapshot before server sync.
+      if (snap.empty && snap.metadata.fromCache) {
+        return;
+      }
       const items = snap.docs.map((d) => {
         const data = d.data();
         return {
@@ -682,6 +789,26 @@ export const fetchFirestoreOrders = async (): Promise<Order[] | null> => {
   }
 };
 
+export const fetchFirestoreOrderById = async (orderId: string): Promise<Order | null> => {
+  if (!db || !orderId) return null;
+  try {
+    const snap = await getDoc(doc(db, 'orders', orderId.trim()));
+    if (snap.exists()) {
+      return { id: snap.id, ...snap.data() } as Order;
+    }
+    const q = query(collection(db, 'orders'), where('orderNumber', '==', orderId.trim()), limit(1));
+    const qSnap = await getDocs(q);
+    if (!qSnap.empty) {
+      const d = qSnap.docs[0];
+      return { id: d.id, ...d.data() } as Order;
+    }
+    return null;
+  } catch (err) {
+    console.warn('Error fetching order by ID:', err);
+    return null;
+  }
+};
+
 export const createFirestoreOrder = async (order: Order): Promise<string> => {
   if (!db) return order.id;
   try {
@@ -708,12 +835,166 @@ export const updateFirestoreOrderStatus = async (
       status,
       updatedAt: serverTimestamp(),
     };
+    if (status === 'Delivered' || status === 'Completed') {
+      updates.deliveredAt = new Date().toISOString();
+    }
     if (paymentStatus) {
       updates.paymentStatus = paymentStatus;
     }
     await setDoc(doc(db, 'orders', orderId), updates, { merge: true });
   } catch (err) {
     console.error('Error updating order status:', err);
+  }
+};
+
+export const fetchCustomerOrders = async (userId: string, email?: string | null): Promise<Order[]> => {
+  if (!db || (!userId && !email)) return [];
+  try {
+    const resultsMap = new Map<string, Order>();
+    if (userId) {
+      const qUid = query(collection(db, 'orders'), where('userId', '==', userId));
+      const snapUid = await getDocs(qUid);
+      snapUid.docs.forEach((d) => resultsMap.set(d.id, { id: d.id, ...d.data() } as Order));
+    }
+    if (email) {
+      const qEmail = query(collection(db, 'orders'), where('customerEmail', '==', email));
+      const snapEmail = await getDocs(qEmail);
+      snapEmail.docs.forEach((d) => resultsMap.set(d.id, { id: d.id, ...d.data() } as Order));
+    }
+    return Array.from(resultsMap.values()).sort(
+      (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
+    );
+  } catch (err) {
+    console.warn('Error fetching customer orders:', err);
+    return [];
+  }
+};
+
+export const subscribeToCustomerOrders = (
+  userId: string,
+  email: string | null | undefined,
+  callback: (orders: Order[]) => void
+) => {
+  if (!db || (!userId && !email)) return () => {};
+  try {
+    const uidMap = new Map<string, Order>();
+    const emailMap = new Map<string, Order>();
+    const emit = () => {
+      const merged = new Map<string, Order>([...uidMap, ...emailMap]);
+      callback(
+        Array.from(merged.values()).sort(
+          (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
+        )
+      );
+    };
+
+    const unsubs: Array<() => void> = [];
+    if (userId) {
+      unsubs.push(
+        onSnapshot(
+          query(collection(db, 'orders'), where('userId', '==', userId)),
+          (snap) => {
+            uidMap.clear();
+            snap.docs.forEach((d) => uidMap.set(d.id, { id: d.id, ...d.data() } as Order));
+            emit();
+          },
+          (err) => console.warn('Customer orders uid listener note:', err)
+        )
+      );
+    }
+    if (email) {
+      unsubs.push(
+        onSnapshot(
+          query(collection(db, 'orders'), where('customerEmail', '==', email)),
+          (snap) => {
+            emailMap.clear();
+            snap.docs.forEach((d) => emailMap.set(d.id, { id: d.id, ...d.data() } as Order));
+            emit();
+          },
+          (err) => console.warn('Customer orders email listener note:', err)
+        )
+      );
+    }
+    return () => unsubs.forEach((u) => u());
+  } catch {
+    return () => {};
+  }
+};
+
+export const subscribeToAdminNewConfirmedOrders = (
+  onNewConfirmedOrder: (orderSummary: {
+    id: string;
+    orderNumber: string;
+    totalAmount: number;
+    createdAt: string;
+    isPaid: boolean;
+    status: string;
+  }) => void
+) => {
+  if (!db) return () => {};
+  try {
+    const q = query(collection(db, 'orders'), orderBy('createdAt', 'desc'), limit(25));
+    let isFirstSnapshot = true;
+    const seenOrderIds = new Set<string>();
+    const listenerStartedAtMs = Date.now();
+
+    return onSnapshot(
+      q,
+      (snap) => {
+        if (isFirstSnapshot) {
+          snap.docs.forEach((d) => seenOrderIds.add(d.id));
+          isFirstSnapshot = false;
+          return;
+        }
+
+        snap.docChanges().forEach((change) => {
+          const docId = change.doc.id;
+          const data = change.doc.data() as Order;
+          const isPaid = data.paymentStatus === 'Paid';
+          const isConfirmedStatus =
+            data.status === 'Confirmed' || data.status === 'Processing' || data.status === 'Completed';
+          const isExcluded =
+            data.status === 'Cancelled' || data.paymentStatus === 'Failed' || data.paymentStatus === 'Pending';
+
+          // Strict requirement: notify ONLY when order reaches verified Paid + Confirmed/Processing/Completed state
+          const isEligibleOrder = !isExcluded && isPaid && isConfirmedStatus;
+          if (!isEligibleOrder) return;
+
+          if (change.type === 'added' && !seenOrderIds.has(docId)) {
+            seenOrderIds.add(docId);
+            const createdMs = data.createdAt ? new Date(data.createdAt).getTime() : Date.now();
+            // Ensure truly new order (not a historical record paged in)
+            if (isNaN(createdMs) || createdMs >= listenerStartedAtMs - 120000) {
+              onNewConfirmedOrder({
+                id: docId,
+                orderNumber: data.orderNumber || docId,
+                totalAmount: Number(data.totalAmount || 0),
+                createdAt: data.createdAt || new Date().toISOString(),
+                isPaid,
+                status: data.status,
+              });
+            }
+          } else if (change.type === 'modified' && !seenOrderIds.has(docId)) {
+            seenOrderIds.add(docId);
+            onNewConfirmedOrder({
+              id: docId,
+              orderNumber: data.orderNumber || docId,
+              totalAmount: Number(data.totalAmount || 0),
+              createdAt: data.createdAt || new Date().toISOString(),
+              isPaid,
+              status: data.status,
+            });
+          } else {
+            seenOrderIds.add(docId);
+          }
+        });
+      },
+      (err) => {
+        console.warn('Admin order alert listener note:', err);
+      }
+    );
+  } catch {
+    return () => {};
   }
 };
 
@@ -1115,16 +1396,12 @@ export const fetchFirestoreSettings = async (): Promise<StoreSettings | null> =>
 };
 
 export const saveFirestoreSettings = async (settings: Partial<StoreSettings>): Promise<void> => {
-  if (!db) return;
-  try {
-    const sanitized = sanitizeForFirestore(settings);
-    await setDoc(doc(db, 'settings', 'store'), {
-      ...sanitized,
-      updatedAt: serverTimestamp(),
-    }, { merge: true });
-  } catch (err) {
-    console.error('Error saving store settings:', err);
-  }
+  if (!db) throw new Error('Firestore is not initialized');
+  const sanitized = sanitizeForFirestore(settings);
+  await setDoc(doc(db, 'settings', 'store'), {
+    ...sanitized,
+    updatedAt: serverTimestamp(),
+  }, { merge: true });
 };
 
 export const subscribeToFirestoreSettings = (callback: (settings: StoreSettings) => void) => {
@@ -1861,37 +2138,191 @@ export const saveCustomerRecord = async (customer: Customer): Promise<void> => {
   }
 };
 
+const getCurrentAuthToken = async (): Promise<string> => {
+  if (!auth?.currentUser) {
+    throw new Error('Authentication required. Please sign in to continue.');
+  }
+  return await auth.currentUser.getIdToken(false);
+};
+
+export const uploadReturnEvidenceImage = async (file: File, userId: string): Promise<string> => {
+  return await uploadToStorage(file, `returns/${userId}`, { maxWidth: 1200, maxHeight: 1200, quality: 0.8 });
+};
+
+export const submitOrderCancellationRequest = async (payload: {
+  orderId: string;
+  reason: string;
+  comments?: string;
+}): Promise<{
+  success: boolean;
+  status: string;
+  cancellationStatus: string;
+  message: string;
+  alreadyShipped?: boolean;
+}> => {
+  const token = await getCurrentAuthToken();
+  const res = await fetch('/api/orders/request-cancellation', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${token}`,
+    },
+    body: JSON.stringify(payload),
+  });
+  const data = await res.json();
+  if (!res.ok) {
+    const err: any = new Error(data.error || 'Could not process cancellation request');
+    err.alreadyShipped = Boolean(data.alreadyShipped);
+    throw err;
+  }
+  return data;
+};
+
+export const submitOrderReturnRequest = async (payload: {
+  orderId: string;
+  reason: string;
+  description: string;
+  images?: string[];
+  returnItems?: Array<{
+    itemId?: string;
+    productId: string;
+    productName: string;
+    variantLabel?: string;
+    quantity: number;
+    unitPrice: number;
+  }>;
+}): Promise<{
+  success: boolean;
+  returnStatus: string;
+  message: string;
+}> => {
+  const token = await getCurrentAuthToken();
+  const res = await fetch('/api/orders/request-return', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${token}`,
+    },
+    body: JSON.stringify(payload),
+  });
+  const data = await res.json();
+  if (!res.ok) {
+    throw new Error(data.error || 'Could not submit return request');
+  }
+  return data;
+};
+
+export const adminReviewCancellationReturn = async (payload: {
+  orderId: string;
+  requestId?: string;
+  action:
+    | 'approve_cancellation'
+    | 'reject_cancellation'
+    | 'approve_return'
+    | 'reject_return'
+    | 'mark_in_transit'
+    | 'mark_received'
+    | 'mark_inspection_pending'
+    | 'approve_refund'
+    | 'add_note';
+  adminNote?: string;
+  rejectionReason?: string;
+  refundAmount?: number;
+  inspectionNotes?: string;
+  inspectionStatus?: 'Pending' | 'Passed' | 'Failed';
+  deductionAmount?: number;
+  deductionReason?: string;
+}): Promise<{ success: boolean; message: string; cancellationStatus?: string; returnStatus?: string }> => {
+  const token = await getCurrentAuthToken();
+  const res = await fetch('/api/admin/cancellations/review', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${token}`,
+    },
+    body: JSON.stringify(payload),
+  });
+  const data = await res.json();
+  if (!res.ok) {
+    throw new Error(data.error || 'Admin review operation failed');
+  }
+  return data;
+};
+
+export const fetchCancellationReturnRequests = async (): Promise<CancellationReturnRequestDoc[]> => {
+  if (!db) return [];
+  try {
+    const q = query(collection(db, 'cancellation_return_requests'), orderBy('requestedAt', 'desc'));
+    const snap = await getDocs(q);
+    return snap.docs.map((d) => ({ id: d.id, ...d.data() } as CancellationReturnRequestDoc));
+  } catch (err) {
+    console.warn('Error fetching cancellation/return requests:', err);
+    return [];
+  }
+};
+
+export const subscribeToCancellationReturnRequests = (
+  callback: (items: CancellationReturnRequestDoc[]) => void
+) => {
+  if (!db) return () => {};
+  try {
+    const q = query(collection(db, 'cancellation_return_requests'), orderBy('requestedAt', 'desc'));
+    return onSnapshot(
+      q,
+      (snap) => {
+        callback(snap.docs.map((d) => ({ id: d.id, ...d.data() } as CancellationReturnRequestDoc)));
+      },
+      (err) => console.warn('Cancellation/return requests listener note:', err)
+    );
+  } catch {
+    return () => {};
+  }
+};
+
 export const initiateCashfreeRefund = async (payload: {
-  paymentId: string;
+  paymentId?: string;
   orderId: string;
   refundAmount: number;
   refundReason: string;
-}): Promise<{ success: boolean; message: string; refundId?: string }> => {
+  dryRun?: boolean;
+}): Promise<{
+  success: boolean;
+  message: string;
+  refundId?: string;
+  cfRefundId?: string;
+  refundStatus?: string;
+  gatewayStatus?: string;
+}> => {
   try {
-    const refundId = `ref_${Date.now()}_${Math.floor(1000 + Math.random() * 9000)}`;
-    if (db) {
-      await updateDoc(doc(db, 'orders', payload.orderId), {
-        status: 'Cancelled',
-        paymentStatus: 'Refunded',
-        refundId,
+    const token = await getCurrentAuthToken();
+    const response = await fetch('/api/cashfree/refund', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({
+        orderId: payload.orderId,
         refundAmount: payload.refundAmount,
-        refundReason: payload.refundReason,
-        refundDate: new Date().toISOString(),
-        updatedAt: serverTimestamp(),
-      });
-      const paymentRef = doc(db, 'payments', payload.paymentId);
-      await setDoc(paymentRef, {
-        status: 'Refunded',
-        refundId,
-        refundAmount: payload.refundAmount,
-        refundReason: payload.refundReason,
-        updatedAt: serverTimestamp(),
-      }, { merge: true });
+        refundNote: payload.refundReason,
+        dryRun: payload.dryRun,
+      }),
+    });
+
+    const data = await response.json();
+    if (!response.ok) {
+      return {
+        success: false,
+        message: data.error || 'Refund API request rejected',
+      };
     }
     return {
       success: true,
-      message: `Refund of ₹${payload.refundAmount} successfully processed for Order ${payload.orderId}.`,
-      refundId,
+      message: data.message || `Refund initiated (${data.refundStatus || 'Processing'})`,
+      refundId: data.refundId,
+      cfRefundId: data.cfRefundId,
+      refundStatus: data.refundStatus,
+      gatewayStatus: data.gatewayStatus,
     };
   } catch (err: any) {
     return {
@@ -1899,6 +2330,31 @@ export const initiateCashfreeRefund = async (payload: {
       message: err.message || 'Refund processing failed',
     };
   }
+};
+
+export const verifyCashfreeRefundStatus = async (
+  orderId: string,
+  refundId?: string
+): Promise<{
+  success: boolean;
+  gatewayStatus?: string;
+  refundStatus?: string;
+  error?: string;
+}> => {
+  const token = await getCurrentAuthToken();
+  const res = await fetch('/api/cashfree/refund-status', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${token}`,
+    },
+    body: JSON.stringify({ orderId, refundId }),
+  });
+  const data = await res.json();
+  if (!res.ok) {
+    throw new Error(data.error || 'Failed to verify Cashfree refund status');
+  }
+  return data;
 };
 
 /**
@@ -1957,6 +2413,63 @@ export const subscribeToFirestoreNotifications = (
       callback([]);
     }
   );
+};
+
+/**
+ * Centralized Admin notification alert stream across all notification types.
+ * - Establishes an initial snapshot baseline so historical notifications NEVER trigger sound on page load/refresh.
+ * - Emits ONLY newly added notification documents (`change.type === 'added'`).
+ * - Ignores read/unread `modified` updates and removals.
+ * - Deduplicates by notification document ID across reconnects.
+ */
+export const subscribeToAdminNewNotificationEvents = (
+  onNewNotification: (notification: AdminNotification) => void,
+  onError?: (err: Error) => void
+) => {
+  if (!db) return () => {};
+  try {
+    const q = query(collection(db, 'notifications'), orderBy('timestamp', 'desc'), limit(50));
+    let isFirstSnapshot = true;
+    const seenNotifIds = new Set<string>();
+    const listenerStartedAtMs = Date.now();
+
+    return onSnapshot(
+      q,
+      (snap) => {
+        if (isFirstSnapshot) {
+          snap.docs.forEach((d) => seenNotifIds.add(d.id));
+          isFirstSnapshot = false;
+          return;
+        }
+
+        snap.docChanges().forEach((change) => {
+          const docId = change.doc.id;
+          if (change.type !== 'added' || seenNotifIds.has(docId)) {
+            seenNotifIds.add(docId);
+            return;
+          }
+
+          seenNotifIds.add(docId);
+          const data = { id: docId, ...change.doc.data() } as AdminNotification;
+          const tsMs = data.timestamp ? new Date(data.timestamp).getTime() : Date.now();
+
+          // Guard against old historical documents syncing in on reconnect/pagination
+          if (!isNaN(tsMs) && tsMs < listenerStartedAtMs - 300000) {
+            return;
+          }
+
+          onNewNotification(data);
+        });
+      },
+      (err) => {
+        console.warn('Admin notifications live listener error:', err);
+        if (onError) onError(err);
+      }
+    );
+  } catch (err: any) {
+    console.warn('Could not attach Admin notifications alert listener:', err);
+    return () => {};
+  }
 };
 
 export const markFirestoreNotificationRead = async (id: string, read: boolean = true): Promise<void> => {

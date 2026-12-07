@@ -1,27 +1,38 @@
 import React, { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { Heart, Star, ShoppingBag, Eye, Zap, Check } from 'lucide-react';
+import { Heart, Star, ShoppingBag, Eye, Zap, Check, Truck } from 'lucide-react';
 import { Product, ProductVariant } from '../../types';
 import { useApp } from '../../context/AppContext';
+import {
+  calculateProductUnitPrice,
+  getReadableColorName,
+  getSafeHexColor,
+  isColorVariant,
+  isProductActiveForCustomer,
+  sortVariantsByNumber,
+} from '../../utils/pricing';
 
 interface ProductCardProps {
   product: Product;
   onOpenDetail?: (product: Product) => void;
+  priority?: boolean;
 }
 
 export const ProductCard: React.FC<ProductCardProps> = ({
   product,
   onOpenDetail,
+  priority = false,
 }) => {
   const { addToCart, wishlist, toggleWishlist, setSelectedProductId, setCustomerView } = useApp();
   const [isAdded, setIsAdded] = useState(false);
+  const [isImgLoaded, setIsImgLoaded] = useState(false);
+  const cardImgRef = React.useRef<HTMLImageElement | null>(null);
 
-  // Identify color variants (Amazon/Flipkart style)
-  const colorVariants: ProductVariant[] = (product.variants || []).filter(
-    (v) => v.name?.toLowerCase().includes('color') || Boolean(v.colorCode) || Boolean(v.colorName)
-  );
+  // Identify color variants stably sorted by Admin variantNumber
+  const orderedVariants = sortVariantsByNumber(product.variants || []);
+  const colorVariants: ProductVariant[] = orderedVariants.filter((v) => isColorVariant(v));
 
-  const defaultVariant = product.variants?.find((v) => v.isDefault) || colorVariants[0] || product.variants?.[0];
+  const defaultVariant = orderedVariants.find((v) => v.isDefault) || colorVariants[0] || orderedVariants[0];
   const [selectedVariantId, setSelectedVariantId] = useState<string | null>(defaultVariant ? defaultVariant.id : null);
 
   const activeVariant = (product.variants || []).find((v) => v.id === selectedVariantId) || defaultVariant;
@@ -29,11 +40,13 @@ export const ProductCard: React.FC<ProductCardProps> = ({
   const [selectedVariants, setSelectedVariants] = useState<Record<string, string>>(() => {
     const initial: Record<string, string> = {};
     if (product.variants && product.variants.length > 0) {
-      const types = Array.from(new Set(product.variants.map((v) => v.name)));
+      const types = Array.from(new Set(product.variants.map((v) => v.name || 'Color')));
       types.forEach((type) => {
-        const first = product.variants?.find((v) => v.name === type);
-        if (first && (first.colorName || first.value)) {
-          initial[type] = first.colorName || first.value as string;
+        const first =
+          product.variants?.find((v) => (v.name || 'Color') === type && v.isDefault) ||
+          product.variants?.find((v) => (v.name || 'Color') === type);
+        if (first) {
+          initial[type] = isColorVariant(first) ? getReadableColorName(first) : (first.value || first.colorName || '');
         }
       });
     }
@@ -49,11 +62,18 @@ export const ProductCard: React.FC<ProductCardProps> = ({
     (product.images && product.images[0]) ||
     '/assets/images/hero_fan_bldc_1790620359971.jpg';
 
-  // Dynamic Price
-  const currentPrice = product.sellingPrice + (activeVariant?.priceDelta || 0);
+  React.useEffect(() => {
+    if (cardImgRef.current?.complete && cardImgRef.current?.naturalWidth > 0) {
+      setIsImgLoaded(true);
+    }
+  }, [currentCardImage]);
+
+  // Dynamic Price via unified Single-Source-of-Truth calculator
+  const currentPrice = calculateProductUnitPrice(product, activeVariant || selectedVariants);
 
   const handleCardClick = () => {
     setSelectedProductId(product.id);
+    navigate(`/product/${product.slug || product.id}`);
     if (onOpenDetail) {
       onOpenDetail(product);
     }
@@ -64,32 +84,44 @@ export const ProductCard: React.FC<ProductCardProps> = ({
     setSelectedVariantId(vr.id);
     setSelectedVariants((prev) => ({
       ...prev,
-      [vr.name || 'Color']: vr.colorName || vr.value || 'Color',
+      [vr.name || 'Color']: getReadableColorName(vr),
     }));
   };
 
+  const isPurchasable = isProductActiveForCustomer(product) && (activeVariant?.stock !== undefined ? activeVariant.stock > 0 : product.stock > 0);
+
   const handleAddToCart = (e: React.MouseEvent) => {
     e.stopPropagation();
+    if (!isPurchasable) return;
     const payload = { ...selectedVariants };
     if (activeVariant) {
-      payload[activeVariant.name || 'Color'] = activeVariant.colorName || activeVariant.value || 'Color';
+      payload[activeVariant.name || 'Color'] = isColorVariant(activeVariant)
+        ? getReadableColorName(activeVariant)
+        : (activeVariant.value || 'Standard');
     }
-    addToCart(product, payload, 1, false);
-    setIsAdded(true);
-    setTimeout(() => setIsAdded(false), 1400);
+    const added = addToCart(product, payload, 1, false);
+    if (added) {
+      setIsAdded(true);
+      setTimeout(() => setIsAdded(false), 1400);
+    }
   };
 
   const navigate = useNavigate();
 
   const handleBuyNow = (e: React.MouseEvent) => {
     e.stopPropagation();
+    if (!isPurchasable) return;
     const payload = { ...selectedVariants };
     if (activeVariant) {
-      payload[activeVariant.name || 'Color'] = activeVariant.colorName || activeVariant.value || 'Color';
+      payload[activeVariant.name || 'Color'] = isColorVariant(activeVariant)
+        ? getReadableColorName(activeVariant)
+        : (activeVariant.value || 'Standard');
     }
-    addToCart(product, payload, 1, true);
-    navigate('/checkout');
-    setCustomerView('checkout');
+    const added = addToCart(product, payload, 1, true);
+    if (added) {
+      navigate('/checkout');
+      setCustomerView('checkout');
+    }
   };
 
   return (
@@ -112,30 +144,38 @@ export const ProductCard: React.FC<ProductCardProps> = ({
             aria-label={isWishlisted ? 'Remove from wishlist' : 'Add to wishlist'}
           >
             <Heart
-              className={`w-4 h-4 transition-colors ${
-                isWishlisted ? 'text-[#F4511E] fill-[#F4511E]' : ''
-              }`}
+              className={`w-4 h-4 transition-colors ${isWishlisted ? 'text-[#F4511E] fill-[#F4511E]' : ''
+                }`}
             />
           </button>
         </div>
 
         {/* 2. Product Image — Dynamically switches on color click */}
         <div className="relative w-full aspect-square bg-[#F8F8F7] rounded-xl overflow-hidden flex items-center justify-center p-3 mb-3">
+          {!isImgLoaded && (
+            <div className="absolute inset-0 bg-linear-to-r from-gray-100 via-gray-200 to-gray-100 animate-pulse" />
+          )}
           <img
+            ref={cardImgRef}
             key={currentCardImage}
             src={currentCardImage}
             alt={product.name}
-            className="w-full h-full object-contain mix-blend-multiply transform transition-transform duration-300 group-hover:scale-108 animate-in fade-in-50 duration-200"
+            loading={priority ? 'eager' : 'lazy'}
+            decoding="async"
+            fetchPriority={priority ? 'high' : 'auto'}
+            onLoad={() => setIsImgLoaded(true)}
+            className="relative z-10 w-full h-full object-contain mix-blend-multiply transform transition-all duration-300 group-hover:scale-108"
             onError={(e) => {
               const target = e.target as HTMLImageElement;
               if (target.dataset.triedFallback) return;
               target.dataset.triedFallback = 'true';
+              setIsImgLoaded(true);
               if (product.categoryId === 'lights') {
-                target.src = '/assets/images/hero_led_lighting_1790620372663.jpg';
+                target.src = '/assets/images/hero_led_lighting_1790620372663.webp';
               } else if (product.categoryId === 'switches' || product.categoryId === 'wires' || product.categoryId === 'mcb') {
-                target.src = '/assets/images/hero_switches_modular_1790620386276.jpg';
+                target.src = '/assets/images/hero_switches_modular_1790620386276.webp';
               } else {
-                target.src = '/assets/images/hero_fan_bldc_1790620359971.jpg';
+                target.src = '/assets/images/hero_fan_bldc_1790620359971.webp';
               }
             }}
           />
@@ -177,33 +217,40 @@ export const ProductCard: React.FC<ProductCardProps> = ({
           </span>
         </div>
 
-        {/* 5. Amazon / Flipkart Color Swatch Selector */}
+        {/* 5. Color Swatch Selector (Complete Circles, No HEX text, No Clipping) */}
         {colorVariants.length > 0 ? (
-          <div className="mt-2.5 flex items-center gap-1.5 overflow-x-auto no-scrollbar py-0.5">
-            <span className="text-[10px] font-semibold text-[#666666] shrink-0 truncate max-w-[80px]">
-              {activeVariant?.colorName || activeVariant?.value || 'Colors'}:
-            </span>
-            <div className="flex items-center gap-1.5">
+          <div className="mt-2.5 space-y-1.5 overflow-visible">
+            <div className="flex items-center justify-between gap-1 text-[10px]">
+              <span className="font-semibold text-[#666666] truncate">
+                {getReadableColorName(activeVariant)}
+              </span>
+              {colorVariants.length > 5 && (
+                <span className="text-[10px] text-gray-500 font-medium shrink-0">
+                  +{colorVariants.length - 5} more
+                </span>
+              )}
+            </div>
+            <div className="flex flex-wrap items-center gap-2 py-1 px-0.5 overflow-visible">
               {colorVariants.slice(0, 5).map((vr) => {
                 const isSelected = activeVariant?.id === vr.id;
+                const readableColor = getReadableColorName(vr);
+                const swatchHex = getSafeHexColor(vr);
                 return (
                   <button
                     key={vr.id}
                     type="button"
                     onClick={(e) => handleColorSelect(e, vr)}
-                    title={vr.colorName || vr.value}
-                    className={`w-4 h-4 rounded-full border transition-all relative flex items-center justify-center ${
-                      isSelected
-                        ? 'ring-2 ring-[#FF6A00] ring-offset-1 scale-110 border-white'
-                        : 'border-gray-300 hover:scale-105'
-                    }`}
-                    style={{ backgroundColor: vr.colorCode || '#888888' }}
+                    title={readableColor}
+                    aria-label={`Select color ${readableColor}`}
+                    aria-pressed={isSelected}
+                    className={`w-5 h-5 min-w-[20px] min-h-[20px] shrink-0 rounded-full aspect-square border transition-transform relative ${isSelected
+                      ? 'ring-2 ring-[#FF6A00] ring-offset-2 border-white scale-105 shadow-xs'
+                      : 'border-gray-300 hover:scale-105'
+                      }`}
+                    style={{ backgroundColor: swatchHex }}
                   />
                 );
               })}
-              {colorVariants.length > 5 && (
-                <span className="text-[10px] text-gray-400 font-medium">+{colorVariants.length - 5}</span>
-              )}
             </div>
           </div>
         ) : null}
@@ -212,13 +259,19 @@ export const ProductCard: React.FC<ProductCardProps> = ({
       {/* 6. Pricing & Action Buttons */}
       <div className="mt-3 pt-2.5 border-t border-[#F8F8F7]">
         {/* Selling Price + MRP */}
-        <div className="flex items-baseline gap-2">
+        <div className="flex items-baseline gap-2 flex-wrap">
           <span className="text-base sm:text-lg font-bold text-[#171717] tabular-nums">
             ₹{currentPrice.toLocaleString('en-IN')}
           </span>
           {product.mrp > currentPrice && (
             <span className="text-xs text-[#929292] line-through tabular-nums">
               ₹{product.mrp.toLocaleString('en-IN')}
+            </span>
+          )}
+          {Boolean(product.freeDelivery || product.isFreeDelivery) && (
+            <span className="inline-flex items-center gap-1 text-[10px] font-bold text-emerald-700 bg-emerald-50 border border-emerald-200/80 px-1.5 py-0.2 rounded ml-auto">
+              <Truck className="w-2.5 h-2.5" />
+              <span>Free Delivery</span>
             </span>
           )}
         </div>
@@ -228,11 +281,10 @@ export const ProductCard: React.FC<ProductCardProps> = ({
           <button
             type="button"
             onClick={handleAddToCart}
-            className={`w-full py-2 sm:py-2.5 px-1.5 sm:px-2 text-center text-[11px] sm:text-xs font-bold rounded-xl border transition-all duration-150 flex items-center justify-center gap-1 sm:gap-1.5 active:scale-95 touch-manipulation select-none ${
-              isAdded
-                ? 'bg-green-50 border-green-500 text-green-700'
-                : 'bg-[#F8F8F7] hover:bg-[#FFF3E6] text-[#171717] hover:text-[#FF6A00] border-[#EAEAEA] hover:border-[#FF8A00]'
-            }`}
+            className={`w-full py-2 sm:py-2.5 px-1.5 sm:px-2 text-center text-[11px] sm:text-xs font-bold rounded-xl border transition-all duration-150 flex items-center justify-center gap-1 sm:gap-1.5 active:scale-95 touch-manipulation select-none ${isAdded
+              ? 'bg-green-50 border-green-500 text-green-700'
+              : 'bg-[#F8F8F7] hover:bg-[#FFF3E6] text-[#171717] hover:text-[#FF6A00] border-[#EAEAEA] hover:border-[#FF8A00]'
+              }`}
             title="Add to Cart"
           >
             {isAdded ? (

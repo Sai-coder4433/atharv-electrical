@@ -1,7 +1,8 @@
 import { CartItem, Product, CourierSelectionPolicy, ShiprocketCourierRate, ShippingQuote } from '../types';
+import { getVariantResolvedDetails } from './pricing';
 
 export interface PackageDetails {
-  deadWeight: number; // in kg
+  deadWeight: number; // exact dead weight in kg (up to 3 decimal places, e.g. 0.285)
   length: number; // in cm
   breadth: number; // in cm
   height: number; // in cm
@@ -12,10 +13,17 @@ export interface PackageDetails {
 
 /**
  * Calculates aggregated package dimensions and billable weight for cart items
- * using standard Indian e-commerce packing rules.
+ * using each selected variant's weight/dimensions when available (falling back to product defaults),
+ * preserving exact 3-decimal precision without unwanted rounding.
  */
 export function calculatePackageDetails(
-  items: Array<{ product?: Partial<Product>; quantity?: number }> | CartItem[]
+  items: Array<{
+    product?: Partial<Product>;
+    quantity?: number;
+    selectedVariants?: Record<string, string>;
+    variantWeight?: number;
+    variantDimensions?: { length?: number; breadth?: number; height?: number };
+  }> | CartItem[]
 ): PackageDetails {
   if (!items || items.length === 0) {
     return {
@@ -40,16 +48,47 @@ export function calculatePackageDetails(
     totalItemsCount += qty;
 
     const prod = item.product || {};
-    // Weight per unit in kg (default 0.5 kg if not specified)
-    const unitWeight = Number(prod.weight) > 0 ? Number(prod.weight) : 0.5;
-    // Packaging tare weight per unit (default 0.05 kg)
-    const packagingWeight = Number(prod.packagingWeight) >= 0 ? Number(prod.packagingWeight) : 0.05;
+    const resolved = getVariantResolvedDetails(prod, item.selectedVariants);
+
+    // Prefer live variant weight -> stored cart variantWeight -> product weight -> 0.5 kg
+    const unitWeight = resolved.hasVariantWeight
+      ? resolved.weight
+      : Number(item.variantWeight) > 0
+      ? Number(item.variantWeight)
+      : Number(prod.weight) > 0
+      ? Number(prod.weight)
+      : 0.5;
+
+    // Packaging tare weight per unit (default 0.05 kg if unset; preserve explicit 0)
+    const rawPkgWeight = prod.packagingWeight;
+    const packagingWeight =
+      rawPkgWeight !== undefined && rawPkgWeight !== null && !isNaN(Number(rawPkgWeight)) && Number(rawPkgWeight) >= 0
+        ? Number(rawPkgWeight)
+        : 0.05;
 
     totalDeadWeight += (unitWeight + packagingWeight) * qty;
 
-    const l = Number(prod.length) > 0 ? Number(prod.length) : 15;
-    const b = Number(prod.breadth) > 0 ? Number(prod.breadth) : 15;
-    const h = Number(prod.height) > 0 ? Number(prod.height) : 10;
+    const l = resolved.hasVariantDimensions
+      ? resolved.length
+      : Number(item.variantDimensions?.length) > 0
+      ? Number(item.variantDimensions?.length)
+      : Number(prod.length) > 0
+      ? Number(prod.length)
+      : 15;
+    const b = resolved.hasVariantDimensions
+      ? resolved.breadth
+      : Number(item.variantDimensions?.breadth) > 0
+      ? Number(item.variantDimensions?.breadth)
+      : Number(prod.breadth) > 0
+      ? Number(prod.breadth)
+      : 15;
+    const h = resolved.hasVariantDimensions
+      ? resolved.height
+      : Number(item.variantDimensions?.height) > 0
+      ? Number(item.variantDimensions?.height)
+      : Number(prod.height) > 0
+      ? Number(prod.height)
+      : 10;
 
     if (l > maxLength) maxLength = l;
     if (b > maxBreadth) maxBreadth = b;
@@ -62,13 +101,14 @@ export function calculatePackageDetails(
   const finalBreadth = Math.max(15, Math.ceil(maxBreadth));
 
   // Volumetric weight = (L * B * H) / 5000 (Shiprocket standard)
-  const volumetricWeight = Number(((finalLength * finalBreadth * finalHeight) / 5000).toFixed(2));
-  const roundedDeadWeight = Number(totalDeadWeight.toFixed(2));
-  // Shiprocket minimum billable weight is 0.5 kg
-  const billableWeight = Number(Math.max(0.5, roundedDeadWeight, volumetricWeight).toFixed(2));
+  const volumetricWeight = Number(((finalLength * finalBreadth * finalHeight) / 5000).toFixed(3));
+  // Preserve 3 decimal places (e.g. 0.285 kg) — never round 0.285 -> 0.3 or 1.75 -> 2
+  const exactDeadWeight = Number(totalDeadWeight.toFixed(3));
+  // Courier minimum chargeable floor is 0.5 kg while keeping exact decimal weight above 0.5 kg (e.g. 1.750 kg)
+  const billableWeight = Number(Math.max(0.5, exactDeadWeight, volumetricWeight).toFixed(3));
 
   return {
-    deadWeight: roundedDeadWeight,
+    deadWeight: exactDeadWeight,
     length: finalLength,
     breadth: finalBreadth,
     height: finalHeight,

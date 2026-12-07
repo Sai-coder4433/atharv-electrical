@@ -42,6 +42,31 @@ export default defineConfig(() => {
           changeOrigin: true,
           rewrite: (path) => path.replace(/^\/api\/cashfree\/refund/, '/cashfreeRefund'),
         },
+        '/api/cashfree/refund-status': {
+          target: 'https://us-central1-atharv-electrical-chakan.cloudfunctions.net',
+          changeOrigin: true,
+          rewrite: (path) => path.replace(/^\/api\/cashfree\/refund-status/, '/cashfreeRefundStatus'),
+        },
+        '/api/orders/request-cancellation': {
+          target: 'https://us-central1-atharv-electrical-chakan.cloudfunctions.net',
+          changeOrigin: true,
+          rewrite: (path) => path.replace(/^\/api\/orders\/request-cancellation/, '/requestOrderCancellation'),
+        },
+        '/api/orders/request-return': {
+          target: 'https://us-central1-atharv-electrical-chakan.cloudfunctions.net',
+          changeOrigin: true,
+          rewrite: (path) => path.replace(/^\/api\/orders\/request-return/, '/requestOrderReturn'),
+        },
+        '/api/admin/cancellations/review': {
+          target: 'https://us-central1-atharv-electrical-chakan.cloudfunctions.net',
+          changeOrigin: true,
+          rewrite: (path) => path.replace(/^\/api\/admin\/cancellations\/review/, '/adminReviewCancellationOrReturn'),
+        },
+        '/api/admin/notifications/test-push': {
+          target: 'https://us-central1-atharv-electrical-chakan.cloudfunctions.net',
+          changeOrigin: true,
+          rewrite: (path) => path.replace(/^\/api\/admin\/notifications\/test-push/, '/sendAdminTestPushNotification'),
+        },
         '/api/cashfree/webhook': {
           target: 'https://us-central1-atharv-electrical-chakan.cloudfunctions.net',
           changeOrigin: true,

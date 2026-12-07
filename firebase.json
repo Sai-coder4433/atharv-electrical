@@ -48,6 +48,26 @@
         "function": "cashfreeRefund"
       },
       {
+        "source": "/api/cashfree/refund-status",
+        "function": "cashfreeRefundStatus"
+      },
+      {
+        "source": "/api/orders/request-cancellation",
+        "function": "requestOrderCancellation"
+      },
+      {
+        "source": "/api/orders/request-return",
+        "function": "requestOrderReturn"
+      },
+      {
+        "source": "/api/admin/cancellations/review",
+        "function": "adminReviewCancellationOrReturn"
+      },
+      {
+        "source": "/api/admin/notifications/test-push",
+        "function": "sendAdminTestPushNotification"
+      },
+      {
         "source": "/api/create-razorpay-order",
         "function": "createRazorpayOrder"
       },
@@ -84,12 +104,43 @@
         "function": "shiprocketTrackShipment"
       },
       {
+        "source": "/api/shiprocket/logistics-events",
+        "function": "logisticsEvents"
+      },
+      {
+        "source": "/api/logistics-events",
+        "function": "logisticsEvents"
+      },
+      {
         "source": "/api/shiprocket/webhook",
-        "function": "shiprocketWebhook"
+        "function": "logisticsEvents"
+      },
+      {
+        "source": "/product/**",
+        "function": "productMetaServer"
+      },
+      {
+        "source": "/p/**",
+        "function": "productMetaServer"
       },
       {
         "source": "**",
         "destination": "/index.html"
+      }
+    ],
+    "headers": [
+      {
+        "source": "/firebase-messaging-sw.js",
+        "headers": [
+          {
+            "key": "Cache-Control",
+            "value": "no-cache, no-store, must-revalidate"
+          },
+          {
+            "key": "Service-Worker-Allowed",
+            "value": "/"
+          }
+        ]
       }
     ]
   },

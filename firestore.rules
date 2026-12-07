@@ -67,16 +67,38 @@ service cloud.firestore {
       allow update, delete: if isAdmin();
     }
 
-    // Orders: Anyone can create order / check tracking by order ID, admin can manage all
+    // Orders: Created exclusively by Cloud Functions Admin SDK upon verified payment.
+    // Customers can read only their own orders. Updates/deletes remain strictly Admin SDK / Admin only.
     match /orders/{orderId} {
-      allow create: if true;
-      allow read: if true;
+      allow create: if isAdmin();
+      allow read: if isAdmin() || (
+        request.auth != null && (
+          resource.data.userId == request.auth.uid ||
+          resource.data.customerEmail == request.auth.token.email
+        )
+      );
       allow update, delete: if isAdmin();
     }
 
-    // Payments: Admin & Cloud Functions can manage, customer can read own
+    // Cancellation & Return Requests: Read by owner or Admin; writes strictly through Admin / Cloud Functions
+    match /cancellation_return_requests/{requestId} {
+      allow read: if isAdmin() || (
+        request.auth != null && (
+          resource.data.userId == request.auth.uid ||
+          resource.data.customerEmail == request.auth.token.email
+        )
+      );
+      allow write: if isAdmin();
+    }
+
+    // Payments: Admin & owner can read, Admin / Cloud Functions can write
     match /payments/{paymentId} {
-      allow read: if true;
+      allow read: if isAdmin() || (
+        request.auth != null && (
+          resource.data.userId == request.auth.uid ||
+          resource.data.customerEmail == request.auth.token.email
+        )
+      );
       allow write: if isAdmin();
     }
 
@@ -112,6 +134,31 @@ service cloud.firestore {
 
     // System configurations (e.g. shiprocket_auth, cashfree_config)
     match /system/{docId} {
+      allow read, write: if isAdmin();
+    }
+
+    // Admin Logs, Notifications, Inventory Adjustments, Order Activities
+    match /admin_logs/{logId} {
+      allow read, write: if isAdmin();
+    }
+    match /notifications/{notifId} {
+      allow read, write: if isAdmin();
+    }
+    match /admin_fcm_tokens/{deviceId} {
+      allow read, write: if isAdmin();
+    }
+    match /order_notification_events/{eventId} {
+      allow read: if isAdmin();
+      allow write: if false;
+    }
+    match /notification_push_events/{eventId} {
+      allow read: if isAdmin();
+      allow write: if false;
+    }
+    match /inventory_adjustments/{adjId} {
+      allow read, write: if isAdmin();
+    }
+    match /order_activities/{actId} {
       allow read, write: if isAdmin();
     }
   }

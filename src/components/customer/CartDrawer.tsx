@@ -10,12 +10,14 @@ import {
   Truck,
 } from 'lucide-react';
 import { useApp } from '../../context/AppContext';
+import { getSafeHexColor, isHexColorString, isProductActiveForCustomer } from '../../utils/pricing';
 
 export const CartDrawer: React.FC = () => {
   const {
     isCartOpen,
     setIsCartOpen,
     cart,
+    products,
     updateCartQuantity,
     removeFromCart,
     cartSubtotal,
@@ -48,9 +50,21 @@ export const CartDrawer: React.FC = () => {
     }
   };
 
+  const inactiveCartItems = cart.filter((item) => {
+    const liveProd = products.find((p) => p.id === (item.product.productId || item.product.id)) || item.product;
+    return !isProductActiveForCustomer(liveProd);
+  });
+
   const handleProceedToCheckout = () => {
     if (cart.length === 0) {
       showToast('Your cart is empty. Add electrical products before checkout.', 'info');
+      return;
+    }
+    if (inactiveCartItems.length > 0) {
+      showToast(
+        `"${inactiveCartItems[0].product.name}" is currently unavailable. Please remove it from your cart before checkout.`,
+        'error'
+      );
       return;
     }
     if (!authUser) {
@@ -137,8 +151,11 @@ export const CartDrawer: React.FC = () => {
               </button>
             </div>
           ) : (
-            cart.map((item) => (
-              <div key={item.id} className="py-3.5 flex gap-3">
+            cart.map((item) => {
+              const liveProd = products.find((p) => p.id === (item.product.productId || item.product.id)) || item.product;
+              const isItemUnavailable = !isProductActiveForCustomer(liveProd);
+              return (
+              <div key={item.id} className={`py-3.5 flex gap-3 ${isItemUnavailable ? 'bg-red-50/60 px-2 rounded-xl border border-red-200 my-1' : ''}`}>
                 {/* Thumbnail */}
                 <div className="w-18 h-18 rounded-lg bg-[#F8F8F7] border border-[#EAEAEA] p-1.5 shrink-0 flex items-center justify-center">
                   <img
@@ -165,19 +182,26 @@ export const CartDrawer: React.FC = () => {
                     <h4 className="text-xs font-bold text-[#171717] truncate leading-tight">
                       {item.product.name}
                     </h4>
+                    {isItemUnavailable && (
+                      <span className="inline-block mt-1 text-[10px] font-bold text-red-700 bg-red-100 px-1.5 py-0.5 rounded">
+                        Unavailable / Inactive — Remove to proceed
+                      </span>
+                    )}
 
                     {/* Variant / Color tags */}
                     {(item.selectedColor || Object.keys(item.selectedVariants).length > 0) && (
                       <div className="flex items-center gap-1.5 mt-1 flex-wrap">
                         {item.selectedColor && (
-                          <span className="text-[10px] font-semibold text-gray-800 bg-[#FFF3E6] border border-[#FFE0B2] px-1.5 py-0.2 rounded flex items-center gap-1">
+                          <span className="text-[10px] font-semibold text-gray-800 bg-[#FFF3E6] border border-[#FFE0B2] px-1.5 py-0.5 rounded flex items-center gap-1.5">
                             {item.selectedColorCode && (
                               <span
-                                className="w-2.5 h-2.5 rounded-full border border-gray-300 shrink-0"
-                                style={{ backgroundColor: item.selectedColorCode }}
+                                className="w-3 h-3 min-w-[12px] min-h-[12px] rounded-full aspect-square border border-gray-300 shrink-0"
+                                style={{ backgroundColor: getSafeHexColor({ colorCode: item.selectedColorCode }) }}
                               />
                             )}
-                            <span>Color: {item.selectedColor}</span>
+                            <span>
+                              Color: {isHexColorString(item.selectedColor) ? 'Selected Finish' : item.selectedColor}
+                            </span>
                           </span>
                         )}
                         {Object.entries(item.selectedVariants)
@@ -226,7 +250,8 @@ export const CartDrawer: React.FC = () => {
                   </div>
                 </div>
               </div>
-            ))
+              );
+            })
           )}
         </div>
 

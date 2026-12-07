@@ -7,10 +7,14 @@ import {
   RotateCcw,
   Check,
   Package,
+  AlertCircle,
+  RefreshCw,
 } from 'lucide-react';
 import { useApp } from '../../context/AppContext';
 import { ProductCard } from './ProductCard';
+import { ProductCardSkeleton } from './ProductCardSkeleton';
 import { Product } from '../../types';
+import { isProductActiveForCustomer } from '../../utils/pricing';
 
 interface ShopListingProps {
   onOpenProductDetail: (product: Product) => void;
@@ -21,6 +25,11 @@ export const ShopListing: React.FC<ShopListingProps> = ({
 }) => {
   const {
     products,
+    brands,
+    isProductsLoading,
+    isProductsError,
+    productsErrorMessage,
+    retryFetchProducts,
     categories,
     selectedCategory,
     setSelectedCategory,
@@ -32,6 +41,15 @@ export const ShopListing: React.FC<ShopListingProps> = ({
     setSearchQuery,
     setCustomerView,
   } = useApp();
+
+  const activeProducts = useMemo(
+    () => products.filter((p) => isProductActiveForCustomer(p)),
+    [products]
+  );
+  const activeBrands = useMemo(
+    () => brands.filter((b) => b.isActive !== false),
+    [brands]
+  );
 
   // Filters state
   const [maxPrice, setMaxPrice] = useState<number>(50000);
@@ -47,7 +65,17 @@ export const ShopListing: React.FC<ShopListingProps> = ({
 
   // Filtered and Sorted products
   const filteredProducts = useMemo(() => {
-    return products
+    const selectedBrandObj =
+      selectedBrand !== 'ALL'
+        ? activeBrands.find(
+            (b) =>
+              b.name.toLowerCase() === selectedBrand.toLowerCase() ||
+              b.id.toLowerCase() === selectedBrand.toLowerCase() ||
+              b.slug.toLowerCase() === selectedBrand.toLowerCase()
+          )
+        : undefined;
+
+    return activeProducts
       .filter((p) => {
         // Search
         if (searchQuery.trim()) {
@@ -69,9 +97,20 @@ export const ShopListing: React.FC<ShopListingProps> = ({
           return false;
         }
 
-        // Brand
-        if (selectedBrand !== 'ALL' && p.brand !== selectedBrand) {
-          return false;
+        // Brand (supports matching by brand name, brandId, slug, or case-insensitive prefix)
+        if (selectedBrand !== 'ALL') {
+          const pBrandLower = (p.brand || '').toLowerCase().trim();
+          const pBrandIdLower = (p.brandId || '').toLowerCase().trim();
+          const selLower = selectedBrand.toLowerCase().trim();
+          const matchesBrand =
+            pBrandLower === selLower ||
+            pBrandIdLower === selLower ||
+            (selectedBrandObj
+              ? pBrandLower === selectedBrandObj.name.toLowerCase().trim() ||
+                pBrandIdLower === selectedBrandObj.id.toLowerCase().trim() ||
+                pBrandLower === selectedBrandObj.slug.toLowerCase().trim()
+              : false);
+          if (!matchesBrand) return false;
         }
 
         // Price
@@ -96,10 +135,15 @@ export const ShopListing: React.FC<ShopListingProps> = ({
         if (sortBy === 'price-desc') return b.sellingPrice - a.sellingPrice;
         if (sortBy === 'rating') return b.rating - a.rating;
         if (sortBy === 'newest') return new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime();
-        return b.reviewCount - a.reviewCount; // 'popular'
+        // 'popular' / default sorting: prioritize Admin custom display order / category order
+        const aOrder = selectedCategory ? (a.categoryOrder ?? a.displayOrder ?? 9999) : (a.displayOrder ?? 9999);
+        const bOrder = selectedCategory ? (b.categoryOrder ?? b.displayOrder ?? 9999) : (b.displayOrder ?? 9999);
+        if (aOrder !== bOrder) return aOrder - bOrder;
+        return (b.reviewCount || 0) - (a.reviewCount || 0);
       });
   }, [
-    products,
+    activeProducts,
+    activeBrands,
     searchQuery,
     selectedCategory,
     selectedSubcategory,
@@ -262,24 +306,40 @@ export const ShopListing: React.FC<ShopListingProps> = ({
               Authorized Brand
             </h4>
             <div className="space-y-1.5 text-xs">
-              {[
-                { label: 'All Brands', value: 'ALL' },
-                { label: 'ORIENT Electric', value: 'ORIENT' },
-                { label: 'Goldmedal Systems', value: 'Goldmedal' },
-                { label: 'ATHARV ELECTRICAL', value: 'Other' },
-              ].map((b) => (
+              <label className="flex items-center gap-2 cursor-pointer text-[#171717] hover:text-[#FF6A00]">
+                <input
+                  type="radio"
+                  name="brandFilter"
+                  checked={selectedBrand === 'ALL'}
+                  onChange={() => setSelectedBrand('ALL')}
+                  className="accent-[#FF6A00]"
+                />
+                <span>All Brands</span>
+              </label>
+              {activeBrands.map((b) => (
                 <label
-                  key={b.value}
+                  key={b.id}
                   className="flex items-center gap-2 cursor-pointer text-[#171717] hover:text-[#FF6A00]"
                 >
                   <input
                     type="radio"
                     name="brandFilter"
-                    checked={selectedBrand === b.value}
-                    onChange={() => setSelectedBrand(b.value as any)}
+                    checked={
+                      selectedBrand.toLowerCase() === b.name.toLowerCase() ||
+                      selectedBrand.toLowerCase() === b.id.toLowerCase()
+                    }
+                    onChange={() => setSelectedBrand(b.name)}
                     className="accent-[#FF6A00]"
                   />
-                  <span>{b.label}</span>
+                  <span>
+                    {b.id === 'orient'
+                      ? 'ORIENT Electric'
+                      : b.id === 'goldmedal'
+                      ? 'Goldmedal Systems'
+                      : b.id === 'pride-lighting'
+                      ? 'PRIDE'
+                      : b.name}
+                  </span>
                 </label>
               ))}
             </div>
@@ -300,10 +360,10 @@ export const ShopListing: React.FC<ShopListingProps> = ({
                   !selectedCategory ? 'font-bold text-[#FF6A00]' : 'text-[#666666]'
                 }`}
               >
-                All Categories ({products.length})
+                All Categories ({activeProducts.length})
               </button>
               {categories.map((c) => {
-                const count = products.filter((p) => p.categoryId === c.id).length;
+                const count = activeProducts.filter((p) => p.categoryId === c.id).length;
                 return (
                   <button
                     key={c.id}
@@ -390,7 +450,30 @@ export const ShopListing: React.FC<ShopListingProps> = ({
 
         {/* Right Products Grid (Desktop 3 or 4 cols, Mobile 2 cols) */}
         <div className="col-span-1 md:col-span-3">
-          {products.length === 0 ? (
+          {isProductsLoading && products.length === 0 ? (
+            <div className="grid grid-cols-2 sm:grid-cols-2 lg:grid-cols-3 gap-3.5 sm:gap-5">
+              <ProductCardSkeleton count={6} />
+            </div>
+          ) : isProductsError && products.length === 0 ? (
+            <div className="p-12 text-center bg-[#FFF8F7] rounded-3xl border border-red-100 py-20 shadow-xs">
+              <div className="w-16 h-16 rounded-2xl bg-red-50 text-red-500 flex items-center justify-center mx-auto mb-4">
+                <AlertCircle className="w-8 h-8" />
+              </div>
+              <h3 className="font-heading font-bold text-xl text-[#171717]">
+                Unable to load products
+              </h3>
+              <p className="text-xs text-[#666666] mt-2 max-w-sm mx-auto leading-relaxed">
+                {productsErrorMessage || 'We encountered a problem connecting to the catalog database.'}
+              </p>
+              <button
+                onClick={retryFetchProducts}
+                className="mt-4 px-5 py-2.5 bg-[#FF6A00] hover:bg-[#F4511E] text-white text-xs font-bold rounded-xl inline-flex items-center gap-2 shadow-xs transition-colors"
+              >
+                <RefreshCw className="w-3.5 h-3.5" />
+                Retry Loading
+              </button>
+            </div>
+          ) : products.length === 0 ? (
             <div className="p-12 text-center bg-[#FFFCF9] rounded-3xl border border-orange-100 py-20 shadow-xs">
               <div className="w-16 h-16 rounded-2xl bg-orange-50 text-[#FF6A00] flex items-center justify-center mx-auto mb-4">
                 <Package className="w-8 h-8" />
@@ -453,15 +536,25 @@ export const ShopListing: React.FC<ShopListingProps> = ({
                 <h4 className="text-xs font-bold uppercase text-[#929292] mb-2">
                   Brand
                 </h4>
-                {['ALL', 'ORIENT', 'Goldmedal'].map((b) => (
+                <button
+                  onClick={() => setSelectedBrand('ALL')}
+                  className={`block w-full text-left py-1 text-xs ${
+                    selectedBrand === 'ALL' ? 'text-[#FF6A00] font-bold' : 'text-[#666666]'
+                  }`}
+                >
+                  All Brands
+                </button>
+                {activeBrands.map((b) => (
                   <button
-                    key={b}
-                    onClick={() => setSelectedBrand(b as any)}
+                    key={b.id}
+                    onClick={() => setSelectedBrand(b.name)}
                     className={`block w-full text-left py-1 text-xs ${
-                      selectedBrand === b ? 'text-[#FF6A00] font-bold' : 'text-[#666666]'
+                      selectedBrand.toLowerCase() === b.name.toLowerCase()
+                        ? 'text-[#FF6A00] font-bold'
+                        : 'text-[#666666]'
                     }`}
                   >
-                    {b === 'ALL' ? 'All Brands' : b}
+                    {b.id === 'pride-lighting' ? 'PRIDE' : b.name}
                   </button>
                 ))}
               </div>

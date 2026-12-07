@@ -30,6 +30,7 @@ import { InvoiceModal } from './InvoiceModal';
 import { DeliveryAddress, Order, ShiprocketCourierRate, ShippingQuote } from '../../types';
 import { useApp } from '../../context/AppContext';
 import { calculatePackageDetails, selectCourier } from '../../utils/shipping';
+import { isProductActiveForCustomer } from '../../utils/pricing';
 import {
   fetchCustomerAddresses,
   saveCustomerAddress,
@@ -42,6 +43,7 @@ import {
 export const CheckoutModal: React.FC = () => {
   const {
     cart,
+    products,
     cartSubtotal,
     cartDiscount,
     cartDeliveryCharge,
@@ -56,8 +58,14 @@ export const CheckoutModal: React.FC = () => {
     setDeliveryPincode,
     showToast,
     authUser,
+    storeSettings,
     setIsLoginModalOpen,
   } = useApp();
+
+  const inactiveCartItems = cart.filter((item) => {
+    const liveProd = products.find((p) => p.id === (item.product.productId || item.product.id)) || item.product;
+    return !isProductActiveForCustomer(liveProd);
+  });
 
   // Steps: 1: Customer & Address, 2: Payment, 3: Order Success
   const [step, setStep] = useState<1 | 2 | 3>(1);
@@ -245,6 +253,13 @@ export const CheckoutModal: React.FC = () => {
 
   // Validate and Proceed from Step 1 to Step 2
   const handleProceedToPayment = async () => {
+    if (inactiveCartItems.length > 0) {
+      showToast(
+        `"${inactiveCartItems[0].product.name}" is no longer active/available. Please remove it from your cart before continuing.`,
+        'error'
+      );
+      return;
+    }
     let finalAddr: DeliveryAddress;
 
     if (showNewAddressForm || selectedAddressId === 'new') {
@@ -322,6 +337,13 @@ export const CheckoutModal: React.FC = () => {
 
   // Final Order Placement
   const handleFinalSubmit = async () => {
+    if (inactiveCartItems.length > 0) {
+      showToast(
+        `"${inactiveCartItems[0].product.name}" is no longer active/available. Please remove it from your cart before payment.`,
+        'error'
+      );
+      return;
+    }
     setIsProcessing(true);
 
     if (paymentOption === 'cashfree') {
@@ -764,6 +786,18 @@ export const CheckoutModal: React.FC = () => {
                     )}
                   </div>
 
+                  {inactiveCartItems.length > 0 && (
+                    <div className="p-3.5 bg-red-50 border border-red-200 rounded-2xl text-xs text-red-700 flex items-start gap-2.5">
+                      <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-red-600" />
+                      <div>
+                        <p className="font-bold">Some items in your cart are currently unavailable</p>
+                        <p className="text-[11px] mt-0.5">
+                          {inactiveCartItems.map((i) => i.product.name).join(', ')} {inactiveCartItems.length === 1 ? 'has been' : 'have been'} disabled or hidden. Please remove unavailable items from your cart before proceeding.
+                        </p>
+                      </div>
+                    </div>
+                  )}
+
                   {/* Proceed to Payment Action */}
                   <div className="pt-4 border-t border-gray-100 flex justify-between items-center">
                     <button
@@ -1054,30 +1088,32 @@ export const CheckoutModal: React.FC = () => {
                   </span>
                 </div>
 
-                {/* GST Itemized Breakdown */}
-                <div className="py-2 px-3 bg-gray-50/80 rounded-xl space-y-1 text-[11px] text-gray-500">
-                  <div className="flex justify-between font-medium text-gray-700">
-                    <span>GST (18% Included)</span>
-                    <span>₹{gstAmount.toLocaleString('en-IN')}</span>
-                  </div>
-                  {isMaharashtra ? (
-                    <>
-                      <div className="flex justify-between pl-2 text-[10px]">
-                        <span>CGST (9%)</span>
-                        <span>₹{cgst.toLocaleString('en-IN')}</span>
-                      </div>
-                      <div className="flex justify-between pl-2 text-[10px]">
-                        <span>SGST (9%)</span>
-                        <span>₹{sgst.toLocaleString('en-IN')}</span>
-                      </div>
-                    </>
-                  ) : (
-                    <div className="flex justify-between pl-2 text-[10px]">
-                      <span>IGST (18%)</span>
+                {/* GST Itemized Breakdown (Displayed only when enabled in Admin Store Settings) */}
+                {storeSettings?.showGstBreakdownToCustomers === true && (
+                  <div className="py-2 px-3 bg-gray-50/80 rounded-xl space-y-1 text-[11px] text-gray-500">
+                    <div className="flex justify-between font-medium text-gray-700">
+                      <span>GST (18% Included)</span>
                       <span>₹{gstAmount.toLocaleString('en-IN')}</span>
                     </div>
-                  )}
-                </div>
+                    {isMaharashtra ? (
+                      <>
+                        <div className="flex justify-between pl-2 text-[10px]">
+                          <span>CGST (9%)</span>
+                          <span>₹{cgst.toLocaleString('en-IN')}</span>
+                        </div>
+                        <div className="flex justify-between pl-2 text-[10px]">
+                          <span>SGST (9%)</span>
+                          <span>₹{sgst.toLocaleString('en-IN')}</span>
+                        </div>
+                      </>
+                    ) : (
+                      <div className="flex justify-between pl-2 text-[10px]">
+                        <span>IGST (18%)</span>
+                        <span>₹{gstAmount.toLocaleString('en-IN')}</span>
+                      </div>
+                    )}
+                  </div>
+                )}
 
                 <div className="pt-2 border-t border-gray-200 flex justify-between items-baseline">
                   <span className="text-sm font-bold text-gray-900">Total Payable</span>

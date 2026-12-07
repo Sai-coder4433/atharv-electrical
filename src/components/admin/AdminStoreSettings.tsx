@@ -1,7 +1,8 @@
-import React, { useState } from 'react';
-import { Store, MapPin, Phone, Mail, Upload, Save, CheckCircle2, Truck, Key, ShieldCheck } from 'lucide-react';
+import React, { useState, useEffect } from 'react';
+import { Store, MapPin, Phone, Mail, Upload, Save, CheckCircle2, Truck, Key, ShieldCheck, ReceiptIndianRupee } from 'lucide-react';
 import { useApp } from '../../context/AppContext';
 import { uploadToStorage } from '../../firebase/services';
+import { DEFAULT_RETURN_POLICY, getNormalizedReturnPolicy } from '../../utils/returnPolicy';
 
 export const AdminStoreSettings: React.FC = () => {
   const { storeSettings, updateStoreSettings, showToast } = useApp();
@@ -14,6 +15,8 @@ export const AdminStoreSettings: React.FC = () => {
     email: storeSettings.email || 'contact@atharvelectrical.com',
     workingHours: storeSettings.workingHours || 'Monday - Sunday: 9:30 AM to 9:00 PM (Open all 7 Days)',
     logoUrl: storeSettings.logoUrl || 'https://i.postimg.cc/pLmDNdQ8/Whats-App-Image-2026-09-27-at-18-49-05.jpg',
+    showGstBreakdownToCustomers: storeSettings.showGstBreakdownToCustomers === true,
+    returnPolicy: getNormalizedReturnPolicy(storeSettings.returnPolicy || DEFAULT_RETURN_POLICY),
     // Section 17: Separate Shiprocket Verified Pickup Address
     shiprocketPickup: {
       nickname: storeSettings.shiprocketPickup?.nickname || 'Atharv Electrical Depot',
@@ -35,7 +38,16 @@ export const AdminStoreSettings: React.FC = () => {
     },
   });
 
+  useEffect(() => {
+    setForm((prev) => ({
+      ...prev,
+      showGstBreakdownToCustomers: storeSettings.showGstBreakdownToCustomers === true,
+      returnPolicy: getNormalizedReturnPolicy(storeSettings.returnPolicy || prev.returnPolicy),
+    }));
+  }, [storeSettings.showGstBreakdownToCustomers, storeSettings.returnPolicy]);
+
   const [isUploading, setIsUploading] = useState(false);
+  const [isSaving, setIsSaving] = useState(false);
 
   const handleLogoUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -53,10 +65,16 @@ export const AdminStoreSettings: React.FC = () => {
     }
   };
 
-  const handleSave = (e: React.FormEvent) => {
+  const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
-    updateStoreSettings(form);
-    showToast('Store settings & Shiprocket pickup details saved successfully!', 'success');
+    setIsSaving(true);
+    try {
+      await updateStoreSettings(form);
+    } catch (err: any) {
+      showToast(err?.message || 'Failed to save store settings', 'error');
+    } finally {
+      setIsSaving(false);
+    }
   };
 
   return (
@@ -398,14 +416,55 @@ export const AdminStoreSettings: React.FC = () => {
           </div>
         </div>
 
+        {/* Card 3B: Customer Checkout Display Settings (GST Breakdown Display Toggle) */}
+        <div className="bg-white rounded-3xl p-6 sm:p-8 border border-gray-200 shadow-xs space-y-4">
+          <div className="flex items-center justify-between gap-4 pb-3 border-b border-gray-100">
+            <div className="flex items-center gap-2">
+              <ReceiptIndianRupee className="w-4 h-4 text-[#FF6A00]" />
+              <div>
+                <h2 className="font-bold text-sm text-gray-900">Checkout &amp; Billing Display</h2>
+                <p className="text-[11px] text-gray-500">
+                  Display-only setting for customer checkout summary. GST calculations, Cashfree billing &amp; PDF Tax Invoices remain 100% unchanged.
+                </p>
+              </div>
+            </div>
+          </div>
+
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 p-4 rounded-2xl bg-gray-50 border border-gray-200">
+            <div>
+              <label htmlFor="showGstBreakdownSelect" className="block font-bold text-gray-900 text-xs">
+                Show GST Breakdown to Customers
+              </label>
+              <p className="text-[11px] text-gray-600 mt-0.5">
+                When Disabled (default), customers see Subtotal, Shipping, Discounts &amp; Final Payable Amount at checkout. Official GST Invoices continue showing full CGST/SGST/IGST details.
+              </p>
+            </div>
+            <select
+              id="showGstBreakdownSelect"
+              value={form.showGstBreakdownToCustomers ? 'enabled' : 'disabled'}
+              onChange={(e) =>
+                setForm((prev) => ({
+                  ...prev,
+                  showGstBreakdownToCustomers: e.target.value === 'enabled',
+                }))
+              }
+              className="px-3.5 py-2 rounded-xl border border-gray-300 bg-white font-bold text-xs text-gray-900 focus:outline-none focus:border-[#FF6A00] shrink-0"
+            >
+              <option value="disabled">Disabled (Recommended Default)</option>
+              <option value="enabled">Enabled</option>
+            </select>
+          </div>
+        </div>
+
         {/* Submit */}
         <div className="pt-2 flex justify-end">
           <button
             type="submit"
-            className="px-8 py-3 rounded-xl text-white font-bold text-xs bg-atharvay-gradient shadow-xs hover:shadow flex items-center gap-2"
+            disabled={isSaving}
+            className="px-8 py-3 rounded-xl text-white font-bold text-xs bg-atharvay-gradient shadow-xs hover:shadow flex items-center gap-2 disabled:opacity-60"
           >
             <Save className="w-4 h-4" />
-            <span>Save All Settings</span>
+            <span>{isSaving ? 'Saving Settings...' : 'Save All Settings'}</span>
           </button>
         </div>
       </form>

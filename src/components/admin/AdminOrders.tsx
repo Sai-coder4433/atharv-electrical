@@ -1,4 +1,5 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import {
   Search,
   Eye,
@@ -21,15 +22,76 @@ import {
   ShoppingBag,
 } from 'lucide-react';
 import { useApp } from '../../context/AppContext';
+import { fetchFirestoreOrderById } from '../../firebase/services';
 import { Order, OrderStatus } from '../../types';
 import { InvoiceModal } from '../customer/InvoiceModal';
 
 export const AdminOrders: React.FC = () => {
-  const { orders, updateOrderStatus, processOrderRefund, setAdminView, authUser, showToast } = useApp();
+  const {
+    orders,
+    updateOrderStatus,
+    processOrderRefund,
+    setAdminView,
+    selectedOrderForTracking,
+    setSelectedOrderForTracking,
+    showToast,
+  } = useApp();
+  const [searchParams, setSearchParams] = useSearchParams();
   const [statusFilter, setStatusFilter] = useState<string>('ALL');
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedOrder, setSelectedOrder] = useState<Order | null>(null);
   const [isInvoiceOpen, setIsInvoiceOpen] = useState(false);
+
+  const deepLinkedOrderId = searchParams.get('orderId');
+
+  // Auto-open Order Details modal from push notification / in-app notification deep link (?orderId=...)
+  useEffect(() => {
+    let cancelled = false;
+    const targetId = deepLinkedOrderId || selectedOrderForTracking?.id || '';
+    if (!targetId) return;
+
+    const match = orders.find((o) => o.id === targetId || o.orderNumber === targetId);
+    if (match) {
+      setSelectedOrder(match);
+      if (selectedOrderForTracking) {
+        setSelectedOrderForTracking(null);
+      }
+      return;
+    }
+
+    if (deepLinkedOrderId) {
+      void fetchFirestoreOrderById(deepLinkedOrderId).then((fetched) => {
+        if (!cancelled && fetched) {
+          setSelectedOrder(fetched);
+        }
+      });
+    }
+
+    return () => {
+      cancelled = true;
+    };
+  }, [deepLinkedOrderId, orders, selectedOrderForTracking, setSelectedOrderForTracking]);
+
+  // Keep open order modal synced with live Firestore updates
+  useEffect(() => {
+    if (!selectedOrder) return;
+    const latest = orders.find((o) => o.id === selectedOrder.id);
+    if (latest && latest !== selectedOrder) {
+      setSelectedOrder(latest);
+    }
+  }, [orders, selectedOrder]);
+
+  const handleCloseOrderModal = () => {
+    setSelectedOrder(null);
+    if (selectedOrderForTracking) {
+      setSelectedOrderForTracking(null);
+    }
+    if (deepLinkedOrderId) {
+      const next = new URLSearchParams(searchParams);
+      next.delete('orderId');
+      setSearchParams(next, { replace: true });
+    }
+  };
 
   // Refund modal state
   const [isRefundModalOpen, setIsRefundModalOpen] = useState(false);
@@ -242,7 +304,7 @@ export const AdminOrders: React.FC = () => {
                 </h3>
               </div>
               <button
-                onClick={() => setSelectedOrder(null)}
+                onClick={handleCloseOrderModal}
                 className="w-8 h-8 rounded-full bg-gray-100 hover:bg-gray-200 flex items-center justify-center text-gray-500"
               >
                 <X className="w-4 h-4" />

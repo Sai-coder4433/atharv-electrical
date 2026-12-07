@@ -1,10 +1,11 @@
 import React, { useState, useEffect } from 'react';
-import { HashRouter, Routes, Route, Navigate, useNavigate, useLocation } from 'react-router-dom';
+import { BrowserRouter, Routes, Route, Navigate, useNavigate, useLocation } from 'react-router-dom';
 import { AppProvider, useApp } from './context/AppContext';
 import { Header } from './components/common/Header';
 import { MobileHeader, BottomMobileNavigation } from './components/common/MobileHeader';
 import { HomePage } from './components/customer/HomePage';
 import { ShopListing } from './components/customer/ShopListing';
+import { ProductDetailPage } from './components/customer/ProductDetailPage';
 import { ProductDetailModal } from './components/customer/ProductDetailModal';
 import { CartDrawer } from './components/customer/CartDrawer';
 import { CheckoutModal } from './components/customer/CheckoutModal';
@@ -34,6 +35,7 @@ import { STORE_LOCATION_DATA } from './data/demoData';
  */
 const AdminProtectedRoute: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const { authUser, authLoading } = useApp();
+  const location = useLocation();
 
   if (authLoading) {
     return (
@@ -47,7 +49,12 @@ const AdminProtectedRoute: React.FC<{ children: React.ReactNode }> = ({ children
   }
 
   if (!authUser || !authUser.isAdmin) {
-    return <Navigate to="/admin/login" replace />;
+    const requestedPath = `${location.pathname}${location.search || ''}`;
+    const safeRedirect =
+      requestedPath.startsWith('/admin') && !requestedPath.startsWith('/admin/login')
+        ? `/admin/login?redirect=${encodeURIComponent(requestedPath)}`
+        : '/admin/login';
+    return <Navigate to={safeRedirect} state={{ from: requestedPath }} replace />;
   }
 
   return <>{children}</>;
@@ -122,6 +129,7 @@ const CustomerViewWrapper: React.FC<CustomerViewWrapperProps> = ({ view }) => {
         {view === 'shop' && (
           <ShopListing onOpenProductDetail={(prod) => setActiveDetailProduct(prod)} />
         )}
+        {view === 'product-detail' && <ProductDetailPage />}
         {view === 'checkout' && <CheckoutModal />}
         {(view === 'orders' || view === 'order-tracking') && <OrderTrackingView />}
         {view === 'account' && <CustomerAccountView />}
@@ -132,7 +140,7 @@ const CustomerViewWrapper: React.FC<CustomerViewWrapperProps> = ({ view }) => {
         {view === 'payment-status' && <PaymentStatusPage />}
         {(view === 'contact' || view === 'contact-us') && <ContactUsPage />}
         {(view === 'terms' || view === 'terms-conditions') && <TermsAndConditionsPage />}
-        {(view === 'refunds' || view === 'refund-policy' || view === 'cancellation-policy') && <RefundAndCancellationPage />}
+        {(view === 'refunds' || view === 'refund-policy' || view === 'return-policy' || view === 'cancellation-policy') && <RefundAndCancellationPage />}
         {(view === 'privacy' || view === 'privacy-policy') && <PrivacyPolicyPage />}
       </main>
 
@@ -205,9 +213,24 @@ const GlobalToastContainer: React.FC = () => {
   );
 };
 
+/**
+ * Hash redirect handler for backward compatibility with legacy /#/ links
+ */
+const HashRedirectHandler: React.FC = () => {
+  const navigate = useNavigate();
+  useEffect(() => {
+    if (typeof window !== 'undefined' && window.location.hash && window.location.hash.startsWith('#/')) {
+      const cleanPath = window.location.hash.substring(1);
+      navigate(cleanPath, { replace: true });
+    }
+  }, [navigate]);
+  return null;
+};
+
 export default function App() {
   return (
-    <HashRouter>
+    <BrowserRouter>
+      <HashRedirectHandler />
       <AppProvider>
         <Routes>
           {/* Admin Routes */}
@@ -226,6 +249,8 @@ export default function App() {
           <Route path="/" element={<CustomerViewWrapper view="home" />} />
           <Route path="/shop" element={<CustomerViewWrapper view="shop" />} />
           <Route path="/categories" element={<CustomerViewWrapper view="shop" />} />
+          <Route path="/product/:slug" element={<CustomerViewWrapper view="product-detail" />} />
+          <Route path="/p/:slug" element={<CustomerViewWrapper view="product-detail" />} />
           <Route path="/cart" element={<CustomerViewWrapper view="cart" />} />
           <Route path="/checkout" element={<CustomerViewWrapper view="checkout" />} />
           <Route path="/orders" element={<CustomerViewWrapper view="orders" />} />
@@ -242,6 +267,7 @@ export default function App() {
           <Route path="/terms-conditions" element={<CustomerViewWrapper view="terms" />} />
           <Route path="/refunds" element={<CustomerViewWrapper view="refunds" />} />
           <Route path="/refund-policy" element={<CustomerViewWrapper view="refunds" />} />
+          <Route path="/return-policy" element={<CustomerViewWrapper view="refunds" />} />
           <Route path="/cancellation-policy" element={<CustomerViewWrapper view="refunds" />} />
           <Route path="/privacy" element={<CustomerViewWrapper view="privacy" />} />
           <Route path="/privacy-policy" element={<CustomerViewWrapper view="privacy" />} />
@@ -253,6 +279,6 @@ export default function App() {
         {/* Global Toast Layer */}
         <GlobalToastContainer />
       </AppProvider>
-    </HashRouter>
+    </BrowserRouter>
   );
 }

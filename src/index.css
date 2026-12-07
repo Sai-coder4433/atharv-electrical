@@ -17,7 +17,9 @@
     --atharvay-error: #D92D20;
   }
 
-  body {
+  html, body {
+    overflow-x: clip;
+    max-width: 100vw;
     font-family: 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
     color: var(--atharvay-text);
     background-color: #FFFFFF;

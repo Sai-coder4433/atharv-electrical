@@ -20,7 +20,7 @@ export const HERO_BANNERS_DATA: HeroBanner[] = [
     categoryFilter: 'fans',
     brandFilter: 'ORIENT',
     brandTag: 'ORIENT Electric',
-    image: '/src/assets/images/hero_fan_bldc_1790620359971.jpg',
+    image: '/assets/images/hero_fan_bldc_1790620359971.webp',
     active: true,
     order: 1,
   },
@@ -33,7 +33,7 @@ export const HERO_BANNERS_DATA: HeroBanner[] = [
     categoryFilter: 'lights',
     brandFilter: 'Goldmedal',
     brandTag: 'Goldmedal LED',
-    image: '/src/assets/images/hero_led_lighting_1790620372663.jpg',
+    image: '/assets/images/hero_led_lighting_1790620372663.webp',
     active: true,
     order: 2,
   },
@@ -46,7 +46,7 @@ export const HERO_BANNERS_DATA: HeroBanner[] = [
     categoryFilter: 'switches',
     brandFilter: 'Goldmedal',
     brandTag: 'Goldmedal & Havells',
-    image: '/src/assets/images/hero_switches_modular_1790620386276.jpg',
+    image: '/assets/images/hero_switches_modular_1790620386276.webp',
     active: true,
     order: 3,
   },
@@ -59,7 +59,7 @@ export const CATEGORIES_DATA: Category[] = [
     slug: 'fans',
     icon: 'Fan',
     description: 'Ceiling fans, high-speed BLDC, decorative, exhaust & table fans.',
-    image: '/src/assets/images/hero_fan_bldc_1790620359971.jpg',
+    image: '/assets/images/hero_fan_bldc_1790620359971.webp',
     subcategories: [
       'Ceiling Fans',
       'BLDC Fans',
@@ -75,7 +75,7 @@ export const CATEGORIES_DATA: Category[] = [
     slug: 'lights',
     icon: 'Lightbulb',
     description: 'LED bulbs, slim panel lights, downlights, battens & decorative fixtures.',
-    image: '/src/assets/images/hero_led_lighting_1790620372663.jpg',
+    image: '/assets/images/hero_led_lighting_1790620372663.webp',
     subcategories: [
       'LED Bulbs',
       'Panel Lights',
@@ -93,7 +93,7 @@ export const CATEGORIES_DATA: Category[] = [
     slug: 'switches',
     icon: 'ToggleRight',
     description: 'Modular switches, plates, sockets, USB chargers & fan regulators.',
-    image: '/src/assets/images/hero_switches_modular_1790620386276.jpg',
+    image: '/assets/images/hero_switches_modular_1790620386276.webp',
     subcategories: [
       'Modular Switches',
       'Sockets',
@@ -109,7 +109,7 @@ export const CATEGORIES_DATA: Category[] = [
     slug: 'wires',
     icon: 'Cpu',
     description: '100% pure copper flame-retardant house wires & flexible multicore cables.',
-    image: '/src/assets/images/hero_switches_modular_1790620386276.jpg',
+    image: '/assets/images/hero_switches_modular_1790620386276.webp',
     subcategories: [
       'House Wires',
       'Flexible Cables',
@@ -123,7 +123,7 @@ export const CATEGORIES_DATA: Category[] = [
     slug: 'mcb',
     icon: 'ShieldAlert',
     description: 'Miniature circuit breakers, RCCB, distribution boards & surge protectors.',
-    image: '/src/assets/images/hero_switches_modular_1790620386276.jpg',
+    image: '/assets/images/hero_switches_modular_1790620386276.webp',
     subcategories: [
       'MCB',
       'RCCB',
@@ -137,7 +137,7 @@ export const CATEGORIES_DATA: Category[] = [
     slug: 'accessories',
     icon: 'Plug',
     description: 'Multi-plugs, spike guards, holders, junction boxes & conduits.',
-    image: '/src/assets/images/store_showroom_interior_1790620397788.jpg',
+    image: '/assets/images/store_showroom_interior_1790620397788.webp',
     subcategories: [
       'Spike Guards',
       'Multi Plugs',
@@ -152,7 +152,7 @@ export const CATEGORIES_DATA: Category[] = [
     slug: 'decorative-lighting',
     icon: 'Sparkles',
     description: 'Chandeliers, track lights, strip lights & ambient accent fixtures.',
-    image: '/src/assets/images/hero_led_lighting_1790620372663.jpg',
+    image: '/assets/images/hero_led_lighting_1790620372663.webp',
     subcategories: [
       'Strip Lights',
       'Cove Lights',
@@ -166,7 +166,7 @@ export const CATEGORIES_DATA: Category[] = [
     slug: 'exhaust-fans',
     icon: 'Wind',
     description: 'Kitchen and bathroom high-velocity ventilation and exhaust fans.',
-    image: '/src/assets/images/hero_fan_bldc_1790620359971.jpg',
+    image: '/assets/images/hero_fan_bldc_1790620359971.webp',
     subcategories: [
       'Kitchen Exhaust',
       'Bathroom Ventilation',
@@ -268,7 +268,7 @@ export const PRODUCTS_DATA: Product[] = [
     mainImage: 'https://images.unsplash.com/photo-1595303526913-c703e631589c?auto=format&fit=crop&w=800&q=80',
     images: [
       'https://images.unsplash.com/photo-1595303526913-c703e631589c?auto=format&fit=crop&w=800&q=80',
-      '/assets/images/hero_fan_bldc_1790620359971.jpg'
+      '/assets/images/hero_fan_bldc_1790620359971.webp'
     ],
     variants: [
       { id: 'v1', name: 'Color', type: 'color', value: 'Caramel Brown', inStock: true },
@@ -315,7 +315,7 @@ export const PRODUCTS_DATA: Product[] = [
     mainImage: 'https://images.unsplash.com/photo-1618220179428-22790b461013?auto=format&fit=crop&w=800&q=80',
     images: [
       'https://images.unsplash.com/photo-1618220179428-22790b461013?auto=format&fit=crop&w=800&q=80',
-      '/assets/images/hero_fan_bldc_1790620359971.jpg'
+      '/assets/images/hero_fan_bldc_1790620359971.webp'
     ],
     variants: [
       { id: 'v11', name: 'Color', type: 'color', value: 'Lustre Brown', inStock: true },
@@ -355,9 +355,9 @@ export const PRODUCTS_DATA: Product[] = [
     lowStockThreshold: 8,
     status: 'active',
     isFeatured: true,
-    mainImage: '/assets/images/hero_fan_bldc_1790620359971.jpg',
+    mainImage: '/assets/images/hero_fan_bldc_1790620359971.webp',
     images: [
-      '/assets/images/hero_fan_bldc_1790620359971.jpg',
+      '/assets/images/hero_fan_bldc_1790620359971.webp',
       'https://images.unsplash.com/photo-1595303526913-c703e631589c?auto=format&fit=crop&w=800&q=80'
     ],
     variants: [
@@ -397,7 +397,7 @@ export const PRODUCTS_DATA: Product[] = [
     lowStockThreshold: 5,
     status: 'active',
     images: [
-      '/src/assets/images/hero_fan_bldc_1790620359971.jpg',
+      '/assets/images/hero_fan_bldc_1790620359971.webp',
     ],
     variants: [
       { id: 'v31', name: 'Finish', type: 'finish', value: 'Antique Copper & Walnut', inStock: true },
@@ -434,7 +434,7 @@ export const PRODUCTS_DATA: Product[] = [
     lowStockThreshold: 12,
     status: 'active',
     images: [
-      '/src/assets/images/hero_fan_bldc_1790620359971.jpg',
+      '/assets/images/hero_fan_bldc_1790620359971.webp',
     ],
     variants: [
       { id: 'v41', name: 'Size', type: 'sweep', value: '225 mm (9 inch)', inStock: true },
@@ -474,7 +474,7 @@ export const PRODUCTS_DATA: Product[] = [
     isBestSeller: true,
     isFeatured: true,
     images: [
-      '/src/assets/images/hero_led_lighting_1790620372663.jpg',
+      '/assets/images/hero_led_lighting_1790620372663.webp',
     ],
     variants: [
       { id: 'v51', name: 'Wattage', type: 'wattage', value: '12 Watts', priceDelta: -100, inStock: true },
@@ -517,7 +517,7 @@ export const PRODUCTS_DATA: Product[] = [
     lowStockThreshold: 15,
     status: 'active',
     images: [
-      '/src/assets/images/hero_led_lighting_1790620372663.jpg',
+      '/assets/images/hero_led_lighting_1790620372663.webp',
     ],
     variants: [
       { id: 'v61', name: 'Wattage', type: 'wattage', value: '12 Watts', priceDelta: -150, inStock: true },
@@ -556,7 +556,7 @@ export const PRODUCTS_DATA: Product[] = [
     lowStockThreshold: 20,
     status: 'active',
     images: [
-      '/src/assets/images/hero_led_lighting_1790620372663.jpg',
+      '/assets/images/hero_led_lighting_1790620372663.webp',
     ],
     variants: [
       { id: 'v71', name: 'Color Temp', type: 'color', value: '3000K Warm Yellow', inStock: true },
@@ -598,7 +598,7 @@ export const PRODUCTS_DATA: Product[] = [
     mainImage: 'https://images.unsplash.com/photo-1524484485831-a92ffc0de03f?auto=format&fit=crop&w=800&q=80',
     images: [
       'https://images.unsplash.com/photo-1524484485831-a92ffc0de03f?auto=format&fit=crop&w=800&q=80',
-      '/assets/images/hero_led_lighting_1790620372663.jpg'
+      '/assets/images/hero_led_lighting_1790620372663.webp'
     ],
     variants: [
       { id: 'v81', name: 'Length', type: 'length', value: '4 Feet (20W)', inStock: true },
@@ -635,7 +635,7 @@ export const PRODUCTS_DATA: Product[] = [
     lowStockThreshold: 8,
     status: 'active',
     images: [
-      '/src/assets/images/hero_led_lighting_1790620372663.jpg',
+      '/assets/images/hero_led_lighting_1790620372663.webp',
     ],
     variants: [
       { id: 'v91', name: 'Wattage', type: 'wattage', value: '50 Watts', inStock: true },
@@ -677,7 +677,7 @@ export const PRODUCTS_DATA: Product[] = [
     mainImage: 'https://images.unsplash.com/photo-1558441719-74a9d7c3d2e9?auto=format&fit=crop&w=800&q=80',
     images: [
       'https://images.unsplash.com/photo-1558441719-74a9d7c3d2e9?auto=format&fit=crop&w=800&q=80',
-      '/assets/images/hero_switches_modular_1790620386276.jpg'
+      '/assets/images/hero_switches_modular_1790620386276.webp'
     ],
     variants: [
       { id: 'v101', name: 'Color', type: 'color', value: 'Pure Titanium White', inStock: true },
@@ -716,7 +716,7 @@ export const PRODUCTS_DATA: Product[] = [
     status: 'active',
     isBestSeller: true,
     images: [
-      '/src/assets/images/hero_switches_modular_1790620386276.jpg',
+      '/assets/images/hero_switches_modular_1790620386276.webp',
     ],
     variants: [
       { id: 'v111', name: 'Color', type: 'color', value: 'Matte Black', inStock: true },
@@ -753,7 +753,7 @@ export const PRODUCTS_DATA: Product[] = [
     status: 'active',
     isFeatured: true,
     images: [
-      '/src/assets/images/hero_switches_modular_1790620386276.jpg',
+      '/assets/images/hero_switches_modular_1790620386276.webp',
     ],
     variants: [
       { id: 'v121', name: 'Color', type: 'color', value: 'Matte Graphite', inStock: true },
@@ -789,7 +789,7 @@ export const PRODUCTS_DATA: Product[] = [
     lowStockThreshold: 15,
     status: 'active',
     images: [
-      '/src/assets/images/hero_switches_modular_1790620386276.jpg',
+      '/assets/images/hero_switches_modular_1790620386276.webp',
     ],
     variants: [
       { id: 'v131', name: 'Color', type: 'color', value: 'Titanium White', inStock: true },
@@ -831,7 +831,7 @@ export const PRODUCTS_DATA: Product[] = [
     mainImage: 'https://images.unsplash.com/photo-1544724569-5f546fd6f2b5?auto=format&fit=crop&w=800&q=80',
     images: [
       'https://images.unsplash.com/photo-1544724569-5f546fd6f2b5?auto=format&fit=crop&w=800&q=80',
-      '/assets/images/hero_switches_modular_1790620386276.jpg'
+      '/assets/images/hero_switches_modular_1790620386276.webp'
     ],
     variants: [
       { id: 'v141', name: 'Gauge', type: 'gauge', value: '1.5 sq mm (Lighting & Fans)', inStock: true },
@@ -875,7 +875,7 @@ export const PRODUCTS_DATA: Product[] = [
     mainImage: 'https://images.unsplash.com/photo-1585338107529-13afc5f02586?auto=format&fit=crop&w=800&q=80',
     images: [
       'https://images.unsplash.com/photo-1585338107529-13afc5f02586?auto=format&fit=crop&w=800&q=80',
-      '/assets/images/hero_switches_modular_1790620386276.jpg'
+      '/assets/images/hero_switches_modular_1790620386276.webp'
     ],
     variants: [
       { id: 'v151', name: 'Length', type: 'length', value: '50 Meters', inStock: true },
@@ -914,7 +914,7 @@ export const PRODUCTS_DATA: Product[] = [
     status: 'active',
     isBestSeller: true,
     images: [
-      '/src/assets/images/hero_switches_modular_1790620386276.jpg',
+      '/assets/images/hero_switches_modular_1790620386276.webp',
     ],
     variants: [
       { id: 'v161', name: 'Rating', type: 'wattage', value: '10A (Lighting Circuits)', inStock: true },
@@ -954,7 +954,7 @@ export const PRODUCTS_DATA: Product[] = [
     status: 'active',
     isFeatured: true,
     images: [
-      '/src/assets/images/hero_switches_modular_1790620386276.jpg',
+      '/assets/images/hero_switches_modular_1790620386276.webp',
     ],
     variants: [
       { id: 'v171', name: 'Rating', type: 'wattage', value: '40A 30mA (Standard Apartment)', inStock: true },
@@ -993,7 +993,7 @@ export const PRODUCTS_DATA: Product[] = [
     mainImage: 'https://images.unsplash.com/photo-1581092335397-9583fe92d232?auto=format&fit=crop&w=800&q=80',
     images: [
       'https://images.unsplash.com/photo-1581092335397-9583fe92d232?auto=format&fit=crop&w=800&q=80',
-      '/assets/images/hero_switches_modular_1790620386276.jpg'
+      '/assets/images/hero_switches_modular_1790620386276.webp'
     ],
     variants: [
       { id: 'v181', name: 'Capacity', type: 'finish', value: '8-Way SPN (Up to 8 MCBs)', inStock: true },
@@ -1034,7 +1034,7 @@ export const PRODUCTS_DATA: Product[] = [
     mainImage: 'https://images.unsplash.com/photo-1544716278-ca5e3f4abd8c?auto=format&fit=crop&w=800&q=80',
     images: [
       'https://images.unsplash.com/photo-1544716278-ca5e3f4abd8c?auto=format&fit=crop&w=800&q=80',
-      '/assets/images/hero_switches_modular_1790620386276.jpg'
+      '/assets/images/hero_switches_modular_1790620386276.webp'
     ],
     variants: [
       { id: 'v191', name: 'Cord Length', type: 'length', value: '2 Meters Cord', inStock: true },
